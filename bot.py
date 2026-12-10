@@ -1672,8 +1672,7 @@ async def main():
     await db_init()
     await set_commands()
     asyncio.create_task(daily_sub_decrement())
-    asyncio.create_task(cle```python
-anup_old_messages())
+    syncio.create_task(cleanup_old_messages())
     await start_web()
     await bot.delete_webhook(drop_pending_updates=True)
     log.info("Vox запущен на Render. Анти-удаление, Stars и AI активны.")
