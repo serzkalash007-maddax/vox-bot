@@ -1672,23 +1672,6 @@ async def main():
     await db_init()
     await set_commands()
     asyncio.create_task(daily_sub_decrement())
-    syncio.create_task(cleanup_old_messages())
-    await start_web()
-    await bot.delete_webhook(drop_pending_updates=True)
-    log.info("Vox запущен на Render. Анти-удаление, Stars и AI активны.")
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-async def main():
-    if not BOT_TOKEN:
-        raise RuntimeError("Нет BOT_TOKEN")
-    if not DATABASE_URL:
-        raise RuntimeError("Нет DATABASE_URL")
-    await db_init()
-    await set_commands()
-    asyncio.create_task(daily_sub_decrement())
     asyncio.create_task(cleanup_old_messages())
     await start_web()
     await bot.delete_webhook(drop_pending_updates=True)
