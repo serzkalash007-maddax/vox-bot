@@ -1,0 +1,6 @@
+aiogram>=3.15
+aiohttp
+asyncpg
+pillow
+yt-dlp
+gTTS
