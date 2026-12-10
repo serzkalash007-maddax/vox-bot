@@ -47,7 +47,7 @@ except Exception:
 
 
 # ==================== НАСТРОЙКИ ====================
-BOT_TOKEN        = os.getenv("9181981015:AAELCMHKq0z_PKocbMTobYXPKLwhb6SYu-k", "")
+BOT_TOKEN        = os.getenv("9181981015:AAFiBsj2MscSw79N64zqM7DLKK7RpR1kYvQ", "")
 ADMIN_ID         = int(os.getenv("ADMIN_ID", "1218585792"))
 DEEPSEEK_API_KEY = os.getenv("sk-b2be443f187d4d69ba6dcdbd7a757d75", "")
 DATABASE_URL     = os.getenv("postgresql://postgres.ntppjagfabziamrwnkoy:Mamylechka007@@aws-1-eu-west-1.pooler.supabase.com:6543/postgres", "")
