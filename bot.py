@@ -1,7 +1,7 @@
 # ============================================================
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
-# Trial 24h, быстрый доступ, профиль, админка, игры на двоих
+# Trial 24h, баланс Stars за рефералов, тарифы 1д/1н/1м
 # ============================================================
 
 import asyncio
@@ -53,7 +53,6 @@ try:
 except Exception:
     HAS_GTTS = False
 
-
 # ==================== НАСТРОЙКИ ====================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip().strip('"').strip("'")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "1218585792"))
@@ -70,20 +69,23 @@ DEEPSEEK_MODEL = "deepseek-chat"
 TMP_DIR = "/tmp/vox"
 os.makedirs(TMP_DIR, exist_ok=True)
 
+# --- ОБНОВЛЕННЫЕ ТАРИФЫ ---
 PLANS = {
-    "1m":   ("1 месяц",   30,    119),
-    "3m":   ("3 месяца",  90,    299),
-    "6m":   ("6 месяцев", 180,   549),
-    "life": ("Навсегда",  36500, 999),
+    "1d":   ("1 день",    1,      10),
+    "1w":   ("1 неделя",  7,      45),
+    "1m":   ("1 месяц",   30,     119),
+    "3m":   ("3 месяца",  90,     299),
+    "6m":   ("6 месяцев", 180,    549),
+    "life": ("Навсегда",  36500,  999),
 }
+# --------------------------
 
 print(f"[CHECK] BOT_TOKEN длина={len(BOT_TOKEN)}, двоеточие={':' in BOT_TOKEN}")
 print(f"[CHECK] DATABASE_URL есть={bool(DATABASE_URL)}, начало={DATABASE_URL[:15]!r}")
 print(f"[CHECK] DEEPSEEK_API_KEY есть={bool(DEEPSEEK_API_KEY)}")
-print(f"[CHECK] BANNER_URL есть={bool(BANNER_URL)}")
 
 if not BOT_TOKEN:
-    raise RuntimeError("Нет BOT_TOKEN в Render Environment")
+    raise RuntimeError("Нет BOT_TOKEN в Environment")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("vox")
@@ -91,7 +93,6 @@ log = logging.getLogger("vox")
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 pool: asyncpg.Pool = None
-
 
 # ==================== БАЗА ДАННЫХ ====================
 SCHEMA = """
@@ -102,7 +103,8 @@ CREATE TABLE IF NOT EXISTS users (
     sub_days INTEGER DEFAULT 0,
     referrer_id BIGINT,
     joined BIGINT DEFAULT 0,
-    banned INTEGER DEFAULT 0
+    banned INTEGER DEFAULT 0,
+    stars_balance INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS connections (
     connection_id TEXT PRIMARY KEY,
@@ -154,7 +156,6 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 """
 
-
 async def db_init():
     global pool
     if not DATABASE_URL:
@@ -165,12 +166,7 @@ async def db_init():
     ssl_ctx.verify_mode = ssl.CERT_NONE
 
     pool = await asyncpg.create_pool(
-        DATABASE_URL,
-        min_size=1,
-        max_size=20,
-        command_timeout=30,
-        statement_cache_size=0,
-        ssl=ssl_ctx,
+        DATABASE_URL, min_size=1, max_size=20, command_timeout=30, statement_cache_size=0, ssl=ssl_ctx
     )
 
     async with pool.acquire() as c:
@@ -183,6 +179,7 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS joined BIGINT DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name TEXT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0", # МИГРАЦИЯ
         ]
         for m in migrations:
             try:
@@ -192,25 +189,20 @@ async def db_init():
 
     log.info("Database connected OK")
 
-
 async def fetchrow(sql, *args):
     async with pool.acquire() as c:
         return await c.fetchrow(sql, *args)
-
 
 async def fetchall(sql, *args):
     async with pool.acquire() as c:
         return await c.fetch(sql, *args)
 
-
 async def execute(sql, *args):
     async with pool.acquire() as c:
         return await c.execute(sql, *args)
 
-
 async def get_user(uid):
     return await fetchrow("SELECT * FROM users WHERE user_id=$1", uid)
-
 
 async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -> bool:
     uid = uid or (user.id if user else None)
@@ -220,24 +212,14 @@ async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -
     row = await get_user(uid)
     if row:
         if user:
-            await execute(
-                "UPDATE users SET username=$1, first_name=$2 WHERE user_id=$3",
-                user.username,
-                user.first_name,
-                uid,
-            )
+            await execute("UPDATE users SET username=$1, first_name=$2 WHERE user_id=$3", user.username, user.first_name, uid)
         return False
 
     await execute(
-        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned)
-           VALUES ($1,$2,$3,$4,$5,$6,0)
+        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance)
+           VALUES ($1,$2,$3,$4,$5,$6,0,0)
            ON CONFLICT (user_id) DO NOTHING""",
-        uid,
-        user.username if user else None,
-        user.first_name if user else None,
-        TRIAL_DAYS,
-        referrer_id,
-        int(time.time()),
+        uid, user.username if user else None, user.first_name if user else None, TRIAL_DAYS, referrer_id, int(time.time()),
     )
 
     if referrer_id and await get_user(referrer_id):
@@ -247,7 +229,6 @@ async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -
 
     return False
 
-
 async def save_connection(bc: BusinessConnection):
     await execute(
         """INSERT INTO connections (connection_id, owner_id, owner_chat_id, enabled)
@@ -256,22 +237,14 @@ async def save_connection(bc: BusinessConnection):
              owner_id=EXCLUDED.owner_id,
              owner_chat_id=EXCLUDED.owner_chat_id,
              enabled=EXCLUDED.enabled""",
-        bc.id,
-        bc.user.id,
-        bc.user_chat_id,
-        1 if getattr(bc, "is_enabled", True) else 0,
+        bc.id, bc.user.id, bc.user_chat_id, 1 if getattr(bc, "is_enabled", True) else 0,
     )
-
 
 async def owner_of(connection_id: str):
-    row = await fetchrow(
-        "SELECT owner_id, owner_chat_id FROM connections WHERE connection_id=$1",
-        connection_id,
-    )
+    row = await fetchrow("SELECT owner_id, owner_chat_id FROM connections WHERE connection_id=$1", connection_id)
     if row:
         return row["owner_id"], row["owner_chat_id"]
     return ADMIN_ID, ADMIN_ID
-
 
 async def sub_ok(owner_id: int) -> bool:
     if not REQUIRE_SUB or owner_id == ADMIN_ID:
@@ -279,16 +252,9 @@ async def sub_ok(owner_id: int) -> bool:
     row = await get_user(owner_id)
     return bool(row and row["sub_days"] > 0 and row["banned"] == 0)
 
-
 async def get_set(cid, chat_id, key, default=""):
-    row = await fetchrow(
-        "SELECT value FROM settings WHERE connection_id=$1 AND chat_id=$2 AND key=$3",
-        cid,
-        chat_id,
-        key,
-    )
+    row = await fetchrow("SELECT value FROM settings WHERE connection_id=$1 AND chat_id=$2 AND key=$3", cid, chat_id, key)
     return row["value"] if row else default
-
 
 async def set_set(cid, chat_id, key, value):
     await execute(
@@ -296,27 +262,16 @@ async def set_set(cid, chat_id, key, value):
            VALUES ($1,$2,$3,$4)
            ON CONFLICT (connection_id, chat_id, key)
            DO UPDATE SET value=EXCLUDED.value""",
-        cid,
-        chat_id,
-        key,
-        str(value),
+        cid, chat_id, key, str(value),
     )
-
 
 async def toggle_set(cid, chat_id, key) -> bool:
     new = "0" if await get_set(cid, chat_id, key, "0") == "1" else "1"
     await set_set(cid, chat_id, key, new)
     return new == "1"
 
-
 async def is_muted(cid, chat_id, uid) -> bool:
-    return await fetchrow(
-        "SELECT 1 FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3",
-        cid,
-        chat_id,
-        uid,
-    ) is not None
-
+    return await fetchrow("SELECT 1 FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3", cid, chat_id, uid) is not None
 
 # ==================== HTTP / AI / FFMPEG ====================
 async def http_json(url, method="GET", **kw):
@@ -324,33 +279,21 @@ async def http_json(url, method="GET", **kw):
         async with s.request(method, url, timeout=aiohttp.ClientTimeout(total=90), **kw) as r:
             return await r.json(content_type=None)
 
-
 async def http_text(url):
     async with aiohttp.ClientSession() as s:
         async with s.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
             return await r.text()
 
-
 async def ai_text(prompt: str, system: str = None) -> str:
     if not DEEPSEEK_API_KEY:
         return "⚠️ AI не настроен. Добавь DEEPSEEK_API_KEY в Render Environment."
 
-    headers = {
-        "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"}
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-
-    body = {
-        "model": DEEPSEEK_MODEL,
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": 800,
-    }
-
+    body = {"model": DEEPSEEK_MODEL, "messages": messages, "temperature": 0.7, "max_tokens": 800}
     try:
         data = await http_json("https://api.deepseek.com/chat/completions", "POST", json=body, headers=headers)
         return data["choices"][0]["message"]["content"].strip()
@@ -358,32 +301,19 @@ async def ai_text(prompt: str, system: str = None) -> str:
         log.warning("DeepSeek error: %s", e)
         return "⚠️ AI сейчас недоступен."
 
-
 async def translate_text(text: str, lang: str) -> str:
-    return await ai_text(
-        text,
-        system=f"Переведи текст пользователя на язык с кодом '{lang}'. Верни ТОЛЬКО перевод, без кавычек и пояснений.",
-    )
-
+    return await ai_text(text, system=f"Переведи текст пользователя на язык с кодом '{lang}'. Верни ТОЛЬКО перевод, без кавычек и пояснений.")
 
 async def run_ff(args) -> bool:
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-y",
-            *args,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         await proc.communicate()
         return proc.returncode == 0
     except FileNotFoundError:
         return False
 
-
 def tmp(name):
     return os.path.join(TMP_DIR, f"{int(time.time()*1000)}_{random.randint(100,999)}_{name}")
-
 
 # ==================== UI ====================
 async def set_commands():
@@ -397,35 +327,22 @@ async def set_commands():
         BotCommand(command="admin", description="🛠 Админ-панель"),
     ])
 
-
 def copy_username_button():
     if CopyTextButton:
-        return InlineKeyboardButton(
-            text=f"📋 Скопировать @{BOT_USERNAME}",
-            copy_text=CopyTextButton(text=f"@{BOT_USERNAME}"),
-        )
+        return InlineKeyboardButton(text=f"📋 Скопировать @{BOT_USERNAME}", copy_text=CopyTextButton(text=f"@{BOT_USERNAME}"))
     return InlineKeyboardButton(text=f"📋 @{BOT_USERNAME}", callback_data="copy_fallback")
-
 
 def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
-        [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"),
-         InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
-        [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"),
-         InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
-        [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"),
-         InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
-        [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"),
-         InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
+        [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
+        [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"), InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
+        [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"), InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
+        [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"), InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
     ])
-
 
 def kb_back(to="m_root"):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="‹ Назад", callback_data=to)]
-    ])
-
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="‹ Назад", callback_data=to)]])
 
 def kb_profile():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -434,7 +351,6 @@ def kb_profile():
         [InlineKeyboardButton(text="✅ Проверить подключение", callback_data="conn_check")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
-
 
 def kb_connect():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -445,20 +361,14 @@ def kb_connect():
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
 
-
 def kb_cmds():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="ℹ️ Инфо", callback_data="c_info"),
-         InlineKeyboardButton(text="🎨 Стиль", callback_data="c_style")],
-        [InlineKeyboardButton(text="🎮 Игры", callback_data="c_games"),
-         InlineKeyboardButton(text="🎙 Голос", callback_data="c_voice")],
-        [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"),
-         InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
-        [InlineKeyboardButton(text="🤖 AI", callback_data="c_ai"),
-         InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
+        [InlineKeyboardButton(text="ℹ️ Инфо", callback_data="c_info"), InlineKeyboardButton(text="🎨 Стиль", callback_data="c_style")],
+        [InlineKeyboardButton(text="🎮 Игры", callback_data="c_games"), InlineKeyboardButton(text="🎙 Голос", callback_data="c_voice")],
+        [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"), InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
+        [InlineKeyboardButton(text="🤖 AI", callback_data="c_ai"), InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
-
 
 def kb_plans():
     rows = []
@@ -466,7 +376,6 @@ def kb_plans():
         rows.append([InlineKeyboardButton(text=f"{title} — {price} ⭐", callback_data=f"buy_{key}")])
     rows.append([InlineKeyboardButton(text="‹ Назад", callback_data="m_sub")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
 
 CMD_PAGES = {
     "info": (
@@ -538,14 +447,12 @@ CMD_PAGES = {
     ),
 }
 
-
 # ==================== ПРОФИЛЬ / АДМИНКА ====================
 def progress_bar(days, total=30):
     if days >= 36500:
         return "♾️ навсегда"
     filled = max(0, min(10, round((days / total) * 10))) if total else 0
     return "▰" * filled + "▱" * (10 - filled)
-
 
 async def user_profile_text(uid: int, user: types.User = None):
     row = await get_user(uid)
@@ -556,6 +463,7 @@ async def user_profile_text(uid: int, user: types.User = None):
     days = row["sub_days"] if row else 0
     joined = row["joined"] if row else int(time.time())
     ref_count = (await fetchrow("SELECT COUNT(*) c FROM users WHERE referrer_id=$1", uid))["c"]
+    balance = row["stars_balance"] if row else 0
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", uid)
 
     connected = "✅ подключён" if conn and conn["enabled"] == 1 else "❌ не подключён"
@@ -583,37 +491,22 @@ async def user_profile_text(uid: int, user: types.User = None):
         f"📊 {bar}{trial_note}\n"
         f"🔌 Business: <b>{connected}</b>\n"
         f"🤝 Приглашено: <b>{ref_count}</b>\n"
+        f"⭐ Реферальный баланс: <b>{balance} ⭐</b>\n"
         f"📅 В боте с: <code>{time.strftime('%d.%m.%Y', time.gmtime(joined))}</code>\n\n"
         f"После пробного периода команды работают только по подписке."
     )
 
-
 async def admin_stats_text():
-    now = int(time.time())
-    day_start = (now // 86400) * 86400
-
+    now = int(time.time()); day_start = (now // 86400) * 86400
     total = (await fetchrow("SELECT COUNT(*) c FROM users"))["c"]
     today_users = (await fetchrow("SELECT COUNT(*) c FROM users WHERE joined >= $1", day_start))["c"]
     active = (await fetchrow("SELECT COUNT(*) c FROM users WHERE sub_days > 0"))["c"]
     trial = (await fetchrow("SELECT COUNT(*) c FROM users WHERE sub_days = 1"))["c"]
     conns = (await fetchrow("SELECT COUNT(*) c FROM connections WHERE enabled = 1"))["c"]
     msgs = (await fetchrow("SELECT COUNT(*) c FROM messages"))["c"]
-
-    pay_today = (await fetchrow(
-        "SELECT COUNT(*) c FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0",
-        day_start,
-    ))["c"]
-    buyers_today = (await fetchrow(
-        "SELECT COUNT(DISTINCT user_id) c FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0",
-        day_start,
-    ))["c"]
-    stars_today = (await fetchrow(
-        "SELECT COALESCE(SUM(stars),0) s FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0",
-        day_start,
-    ))["s"]
-    stars_total = (await fetchrow(
-        "SELECT COALESCE(SUM(stars),0) s FROM payments WHERE COALESCE(refunded,0)=0"
-    ))["s"]
+    pay_today = (await fetchrow("SELECT COUNT(*) c FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["c"]
+    stars_today = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["s"]
+    stars_total = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE COALESCE(refunded,0)=0"))["s"]
     tickets_open = (await fetchrow("SELECT COUNT(*) c FROM tickets WHERE status='open'"))["c"]
 
     return (
@@ -622,184 +515,119 @@ async def admin_stats_text():
         f"🆕 Новых сегодня: <b>{today_users}</b>\n"
         f"💎 С подпиской: <b>{active}</b>\n"
         f"🎁 На триале: <b>{trial}</b>\n"
-        f"🔌 Business-подключений: <b>{conns}</b>\n"
+        f"🔌 Business: <b>{conns}</b>\n"
         f"💾 Сообщений: <b>{msgs}</b>\n\n"
         f"💰 <b>Сегодня</b>\n"
         f"🧾 Покупок: <b>{pay_today}</b>\n"
-        f"👤 Покупателей: <b>{buyers_today}</b>\n"
         f"⭐ Звёзд сегодня: <b>{stars_today}</b>\n"
         f"⭐ Звёзд всего: <b>{stars_total}</b>\n\n"
-        f"🎫 Открытых тикетов: <b>{tickets_open}</b>\n\n"
-        f"<i>Баланс Stars напрямую Telegram боту не отдаёт, поэтому здесь сумма успешных оплат по базе минус возвраты.</i>\n\n"
-        f"<code>/give ID дни</code>\n"
-        f"<code>/take ID дни</code>\n"
-        f"<code>/refund ID charge_id</code>\n"
-        f"<code>/answer ID текст</code>\n"
-        f"<code>/broadcast текст</code>"
+        f"🎫 Тикетов: <b>{tickets_open}</b>\n\n"
+        f"<code>/give ID дни</code>\n<code>/take ID дни</code>\n<code>/refund ID charge_id</code>\n<code>/answer ID текст</code>\n<code>/broadcast текст</code>"
     )
 
-
-def kb_admin():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_refresh")]
-    ])
-
+def kb_admin(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_refresh")]])
 
 # ==================== START / MENU ====================
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     existed = await get_user(message.from_user.id)
-
     args = (message.text or "").split()
     ref = None
     if len(args) > 1 and args[1].isdigit():
         ref = int(args[1])
-        if ref == message.from_user.id:
-            ref = None
+        if ref == message.from_user.id: ref = None
 
     bonus = await add_user(message.from_user, referrer_id=ref)
-
-    hello_bonus = ""
-    if not existed:
-        hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} день пробного доступа</b>.\n\n"
+    hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} день пробного доступа</b>.\n\n" if not existed else ""
 
     if bonus and ref:
         await message.answer("🎉 Ты пришёл по приглашению! Вам обоим +1 день подписки.")
-        try:
-            await bot.send_message(ref, "🎉 По твоей ссылке зашёл новый пользователь! +1 день.")
-        except Exception:
-            pass
+        try: await bot.send_message(ref, "🎉 По твоей ссылке зашёл новый пользователь! +1 день.")
+        except Exception: pass
 
     caption = (
         f"👋 <b>Добро пожаловать в Vox</b>\n\n"
         f"Vox — помощник для Telegram Business:\n"
         f"🗑 ловит удалённые сообщения\n"
-        f"✏️ показывает изменения сообщений\n"
+        f"✏️ показывает изменения\n"
         f"🤖 отвечает через AI\n"
-        f"🎮 команды, игры, стиль и медиа в личных чатах\n\n"
-        f"{hello_bonus}"
-        f"Начни с кнопки <b>«Подключить Vox к профилю»</b>."
+        f"🎮 игры, стиль и медиа в чатах\n\n"
+        f"{hello_bonus}Начни с кнопки <b>«Подключить Vox к профилю»</b>."
     )
-
     if BANNER_URL:
         try:
             await message.answer_photo(BANNER_URL, caption=caption, reply_markup=kb_main())
             return
-        except Exception as e:
-            log.warning("banner send failed: %s", e)
-
+        except Exception as e: log.warning("banner send failed: %s", e)
     await message.answer(caption, reply_markup=kb_main())
-
 
 @dp.message(Command("menu"))
 async def cmd_menu(message: Message):
     await add_user(message.from_user)
     await message.answer("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
 
-
 @dp.message(Command("profile"))
 async def cmd_profile(message: Message):
     await add_user(message.from_user)
     await message.answer(await user_profile_text(message.from_user.id, message.from_user), reply_markup=kb_profile())
 
-
 @dp.message(Command("help"))
 async def cmd_help_pm(message: Message):
     await message.answer("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
-
 
 @dp.message(Command("ref"))
 async def cmd_ref(message: Message):
     await add_user(message.from_user)
     link = f"https://t.me/{BOT_USERNAME}?start={message.from_user.id}"
-    await message.answer(
-        f"🤝 <b>Твоя реферальная ссылка</b>\n\n"
-        f"<code>{link}</code>\n\n"
-        f"За каждого друга: <b>+1 день тебе и другу</b>."
-    )
-
-
-@dp.message(Command("dice"))
-async def cmd_dice_pm(message: Message):
-    await message.answer_dice(emoji=DiceEmoji.DICE)
-
+    await message.answer(f"🤝 <b>Твоя реферальная ссылка</b>\n\n<code>{link}</code>\n\nЗа друга: <b>+1 день тебе и другу</b>. За его покупку: <b>+10% звёзд на баланс</b>.")
 
 @dp.callback_query(F.data == "copy_fallback")
 async def cb_copy_fallback(cb: CallbackQuery):
     await cb.answer(f"Скопируй вручную: @{BOT_USERNAME}", show_alert=True)
-
 
 @dp.callback_query(F.data.startswith("c_"))
 async def cb_cmds(cb: CallbackQuery):
     await cb.message.edit_text(CMD_PAGES.get(cb.data[2:], "Пусто"), reply_markup=kb_back("m_cmds"))
     await cb.answer()
 
-
 @dp.callback_query(F.data.startswith("m_"))
 async def cb_menu(cb: CallbackQuery):
-    act = cb.data[2:]
-    uid = cb.from_user.id
+    act = cb.data[2:]; uid = cb.from_user.id
     await add_user(cb.from_user)
 
-    if act == "root":
-        await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
-
+    if act == "root": await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
     elif act == "connect":
         await cb.message.edit_text(
             f"⚡ <b>Как подключить Vox</b>\n\n"
             f"1️⃣ Нажми «Скопировать @{BOT_USERNAME}»\n"
-            f"2️⃣ Нажми «Быстрый доступ» — откроются Настройки Telegram\n"
+            f"2️⃣ Нажми «Быстрый доступ» — откроются Настройки\n"
             f"3️⃣ Там: <b>Изменить профиль → Автоматизация чатов</b>\n"
             f"4️⃣ Вставь юзернейм бота и включи <b>все права</b>\n\n"
-            f"Как только подключишь, я напишу сюда ✅\n\n"
-            f"⚠️ Нужен Telegram Premium.",
-            reply_markup=kb_connect(),
+            f"Как подключишь, я напишу сюда ✅\n\n⚠️ Нужен Telegram Premium.",
+            reply_markup=kb_connect()
         )
-
-    elif act == "profile":
-        await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
-
+    elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
         await cb.message.edit_text(
-            f"📖 <b>Что умеет Vox</b>\n\n"
-            f"🗑 Анти-удаление сообщений\n"
-            f"✏️ Анти-изменение сообщений\n"
-            f"🤖 AI через <code>.ai</code> и <code>.autoai</code>\n"
-            f"🎨 Стиль: жирный, курсив, перевод, кавай\n"
-            f"🎮 Игры на двоих кнопками\n"
-            f"💎 Подписка через Telegram Stars\n\n"
-            f"🎁 Новым — <b>24 часа пробного доступа</b>.",
-            reply_markup=kb_back(),
+            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры на двоих\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
+            reply_markup=kb_back()
         )
-
-    elif act == "cmds":
-        await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
-
-    elif act == "games":
-        await cb.message.edit_text(CMD_PAGES["games"], reply_markup=kb_back())
-
-    elif act == "ai":
-        await cb.message.edit_text(CMD_PAGES["ai"], reply_markup=kb_back())
-
+    elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
+    elif act == "games": await cb.message.edit_text(CMD_PAGES["games"], reply_markup=kb_back())
+    elif act == "ai": await cb.message.edit_text(CMD_PAGES["ai"], reply_markup=kb_back())
     elif act == "sub":
-        row = await get_user(uid)
-        days = row["sub_days"] if row else 0
-        if uid == ADMIN_ID:
-            status = "💎 <b>Админ-доступ активен</b>"
-        elif days > 0:
-            status = f"💎 Подписка активна. Осталось: <b>{days} дн.</b>"
-        else:
-            status = "💎 Подписка <b>неактивна</b>"
-
+        row = await get_user(uid); days = row["sub_days"] if row else 0
+        if uid == ADMIN_ID: status = "💎 <b>Админ-доступ активен</b>"
+        elif days > 0: status = f"💎 Подписка активна. Осталось: <b>{days} дн.</b>"
+        else: status = "💎 Подписка <b>неактивна</b>"
         await cb.message.edit_text(
             f"{status}\n\n🎁 Новым пользователям — <b>24 часа пробного доступа</b>.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🛒 Купить за ⭐", callback_data="buy_open")],
                 [InlineKeyboardButton(text="🤝 Пригласить друга (+1 день)", callback_data="m_ref")],
                 [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
-            ]),
+            ])
         )
-
     elif act == "ref":
         link = f"https://t.me/{BOT_USERNAME}?start={uid}"
         row = await fetchrow("SELECT COUNT(*) c FROM users WHERE referrer_id=$1", uid)
@@ -807,42 +635,29 @@ async def cb_menu(cb: CallbackQuery):
             f"🤝 <b>Реферальная программа</b>\n\n"
             f"Твоя ссылка:\n<code>{link}</code>\n\n"
             f"Приглашено: <b>{row['c']}</b>\n"
-            f"Награда: <b>+1 день тебе и другу</b>.",
-            reply_markup=kb_back(),
+            f"Награда: <b>+1 день тебе и другу</b>. За покупку друга: <b>+10% звёзд на баланс</b>.",
+            reply_markup=kb_back()
         )
-
     elif act == "support":
         await cb.message.edit_text(
-            f"🆘 <b>Поддержка Vox</b>\n\n"
-            f"Опиши проблему, создам тикет.\n"
-            f"Срочно: {ADMIN_USERNAME}",
+            f"🆘 <b>Поддержка Vox</b>\n\nОпиши проблему, создам тикет.\nСрочно: {ADMIN_USERNAME}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🎫 Новый тикет", callback_data="t_new")],
                 [InlineKeyboardButton(text="📁 Мои тикеты", callback_data="t_my")],
                 [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
-            ]),
+            ])
         )
-
     await cb.answer()
-
 
 @dp.callback_query(F.data == "conn_check")
 async def cb_conn_check(cb: CallbackQuery):
-    row = await fetchrow(
-        "SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1",
-        cb.from_user.id,
-    )
+    row = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", cb.from_user.id)
     if row and row["enabled"] == 1:
-        user = await get_user(cb.from_user.id)
-        days = user["sub_days"] if user else 0
-        if days > 0 or cb.from_user.id == ADMIN_ID:
-            txt = "✅ Vox подключён и готов. Напиши .ping в личном чате."
-        else:
-            txt = "✅ Vox подключён, но подписка закончилась. Продли доступ: /buy"
+        user = await get_user(cb.from_user.id); days = user["sub_days"] if user else 0
+        txt = "✅ Vox подключён и готов. Напиши .ping в личном чате." if days > 0 or cb.from_user.id == ADMIN_ID else "✅ Vox подключён, но подписка закончилась. Продли доступ: /buy"
     else:
         txt = f"❌ Не подключён.\nНастройки → Изменить профиль → Автоматизация чатов → @{BOT_USERNAME}"
     await cb.answer(txt, show_alert=True)
-
 
 # ==================== ОПЛАТА STARS ====================
 @dp.message(Command("buy"))
@@ -850,84 +665,104 @@ async def cmd_buy(message: Message):
     await add_user(message.from_user)
     await message.answer("🛒 <b>Выбери тариф Vox</b>\nОплата — Telegram Stars ⭐", reply_markup=kb_plans())
 
-
 @dp.callback_query(F.data == "buy_open")
 async def cb_buy_open(cb: CallbackQuery):
     await cb.message.edit_text("🛒 <b>Выбери тариф Vox</b>\nОплата — Telegram Stars ⭐", reply_markup=kb_plans())
     await cb.answer()
 
-
 @dp.callback_query(F.data.startswith("buy_"))
 async def cb_buy_plan(cb: CallbackQuery):
     key = cb.data[4:]
-    if key not in PLANS:
-        await cb.answer()
-        return
-
+    if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
-    await cb.answer()
-    await bot.send_invoice(
-        chat_id=cb.from_user.id,
-        title=f"Подписка Vox — {title}",
-        description=f"Полный доступ ко всем функциям Vox на {days} дн.",
-        payload=f"plan:{key}",
-        currency="XTR",
-        prices=[LabeledPrice(label=title, amount=price)],
-        start_parameter="vox-sub",
-    )
+    user = await get_user(cb.from_user.id)
+    balance = user["stars_balance"] if user else 0
 
+    if balance >= price:
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"✅ Списать {price} ⭐ с баланса", callback_data=f"pay_balance_{key}")],
+            [InlineKeyboardButton(text="💳 Оплатить картой (Stars)", callback_data=f"pay_stars_{key}")],
+            [InlineKeyboardButton(text="‹ Назад", callback_data="m_sub")],
+        ])
+        await cb.message.edit_text(
+            f"🛒 <b>Тариф: {title}</b>\n\nЦена: <b>{price} ⭐</b>\nТвой баланс: <b>{balance} ⭐</b> (хватает!)\n\nВыбери способ оплаты:",
+            reply_markup=kb
+        )
+    else:
+        await cb.answer()
+        await bot.send_invoice(
+            chat_id=cb.from_user.id, title=f"Подписка Vox — {title}", description=f"Доступ на {days} дн.",
+            payload=f"plan:{key}", currency="XTR", prices=[LabeledPrice(label=title, amount=price)],
+            start_parameter="vox-sub",
+        )
+
+@dp.callback_query(F.data.startswith("pay_balance_"))
+async def cb_pay_balance(cb: CallbackQuery):
+    key = cb.data[12:]
+    if key not in PLANS: return await cb.answer()
+    title, days, price = PLANS[key]
+    user = await get_user(cb.from_user.id)
+    balance = user["stars_balance"] if user else 0
+
+    if balance < price:
+        return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
+
+    await execute("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3", price, days, cb.from_user.id)
+    await cb.message.edit_text(
+        f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>",
+        reply_markup=kb_connect()
+    )
+    await cb.answer()
 
 @dp.pre_checkout_query()
-async def pre_checkout(q: PreCheckoutQuery):
-    await bot.answer_pre_checkout_query(q.id, ok=True)
-
+async def pre_checkout(q: PreCheckoutQuery): await bot.answer_pre_checkout_query(q.id, ok=True)
 
 @dp.message(F.successful_payment)
 async def on_paid(message: Message):
     sp = message.successful_payment
     key = sp.invoice_payload.split("plan:", 1)[-1]
-    if key not in PLANS:
-        return
-
+    if key not in PLANS: return
     title, days, price = PLANS[key]
     await add_user(message.from_user)
     await execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", days, message.from_user.id)
     await execute(
         """INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded)
-           VALUES ($1,$2,$3,$4,$5,0)
-           ON CONFLICT (charge_id) DO NOTHING""",
-        sp.telegram_payment_charge_id,
-        message.from_user.id,
-        key,
-        price,
-        int(time.time()),
+           VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING""",
+        sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()),
     )
+
+    buyer = await get_user(message.from_user.id)
+    if buyer and buyer["referrer_id"]:
+        ref_id = buyer["referrer_id"]
+        bonus_stars = max(1, int(price * 0.1))
+        await execute("UPDATE users SET stars_balance = stars_balance + $1 WHERE user_id = $2", bonus_stars, ref_id)
+        try:
+            await bot.send_message(ref_id, f"🎉 Твой друг купил подписку! Тебе начислено <b>{bonus_stars} ⭐</b>.\nВсего на балансе: <b>{(await get_user(ref_id))['stars_balance']} ⭐</b>")
+        except Exception: pass
 
     row = await get_user(message.from_user.id)
     await message.answer(
-        f"✅ <b>Оплата прошла!</b>\n\n"
-        f"Тариф: <b>{title}</b>\n"
-        f"Начислено: <b>+{days} дн.</b>\n"
-        f"Всего дней: <b>{row['sub_days']}</b>",
+        f"✅ <b>Оплата прошла!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nВсего дней: <b>{row['sub_days']}</b>",
         reply_markup=kb_connect(),
     )
-
     try:
-        await bot.send_message(
-            ADMIN_ID,
-            f"💰 <b>Новая оплата</b>\n\n"
-            f"⭐ {price} Stars\n"
-            f"Тариф: {title}\n"
-            f"User: <code>{message.from_user.id}</code> @{message.from_user.username}\n"
-            f"charge_id: <code>{sp.telegram_payment_charge_id}</code>",
-        )
-    except Exception:
-        pass
+        await bot.send_message(ADMIN_ID, f"💰 <b>Новая оплата</b>\n\n⭐ {price} Stars\nТариф: {title}\nUser: <code>{message.from_user.id}</code> @{message.from_user.username}\ncharge_id: <code>{sp.telegram_payment_charge_id}</code>")
+    except Exception: pass
 
+@dp.callback_query(F.data.startswith("pay_stars_"))
+async def cb_pay_stars(cb: CallbackQuery):
+    key = cb.data[10:]
+    if key not in PLANS: return await cb.answer()
+    title, days, price = PLANS[key]
+    await cb.answer()
+    await bot.send_invoice(
+        chat_id=cb.from_user.id, title=f"Подписка Vox — {title}", description=f"Доступ на {days} дн.",
+        payload=f"plan:{key}", currency="XTR", prices=[LabeledPrice(label=title, amount=price)],
+        start_parameter="vox-sub",
+    )
 
 # ==================== ТИКЕТЫ ====================
 awaiting_ticket = set()
-
 
 @dp.callback_query(F.data == "t_new")
 async def cb_ticket_new(cb: CallbackQuery):
@@ -935,166 +770,96 @@ async def cb_ticket_new(cb: CallbackQuery):
     await cb.message.edit_text("✍️ Напиши описание проблемы.\nОтмена — /menu", reply_markup=kb_back("m_support"))
     await cb.answer()
 
-
 @dp.callback_query(F.data == "t_my")
 async def cb_ticket_my(cb: CallbackQuery):
-    rows = await fetchall(
-        "SELECT * FROM tickets WHERE user_id=$1 ORDER BY ticket_id DESC LIMIT 10",
-        cb.from_user.id,
-    )
-    if not rows:
-        txt = "📁 У тебя пока нет тикетов."
-    else:
-        txt = "📁 <b>Мои тикеты</b>\n\n" + "\n".join(
-            f"#{r['ticket_id']} — {'🟢 открыт' if r['status']=='open' else '⚪️ закрыт'}\n"
-            f"<i>{html.escape((r['text'] or '')[:70])}</i>"
-            for r in rows
-        )
+    rows = await fetchall("SELECT * FROM tickets WHERE user_id=$1 ORDER BY ticket_id DESC LIMIT 10", cb.from_user.id)
+    txt = "📁 <b>Мои тикеты</b>\n\n" + "\n".join(f"#{r['ticket_id']} — {'🟢 открыт' if r['status']=='open' else '⚪️ закрыт'}\n<i>{html.escape((r['text'] or '')[:70])}</i>" for r in rows) if rows else "📁 У тебя пока нет тикетов."
     await cb.message.edit_text(txt, reply_markup=kb_back("m_support"))
     await cb.answer()
-
 
 @dp.message(lambda m: m.from_user and m.from_user.id in awaiting_ticket)
 async def on_ticket_text(message: Message):
     if message.text and message.text.startswith("/"):
-        awaiting_ticket.discard(message.from_user.id)
-        return
-
+        awaiting_ticket.discard(message.from_user.id); return
     awaiting_ticket.discard(message.from_user.id)
     text = message.text or message.caption or "(медиа)"
-    row = await fetchrow(
-        "INSERT INTO tickets (user_id, topic, text, date) VALUES ($1,$2,$3,$4) RETURNING ticket_id",
-        message.from_user.id,
-        "general",
-        text,
-        int(time.time()),
-    )
+    row = await fetchrow("INSERT INTO tickets (user_id, topic, text, date) VALUES ($1,$2,$3,$4) RETURNING ticket_id", message.from_user.id, "general", text, int(time.time()))
     tid = row["ticket_id"]
-
     await message.answer(f"✅ Тикет <b>#{tid}</b> создан.", reply_markup=kb_back("m_support"))
-
     try:
         u = message.from_user
-        await bot.send_message(
-            ADMIN_ID,
-            f"🎫 <b>Новый тикет #{tid}</b>\n\n"
-            f"От: {html.escape(u.full_name or '')} @{u.username or '—'}\n"
-            f"ID: <code>{u.id}</code>\n\n"
-            f"{html.escape(text)}\n\n"
-            f"Ответить: <code>/answer {tid} текст</code>",
-        )
-    except Exception:
-        pass
-
+        await bot.send_message(ADMIN_ID, f"🎫 <b>Новый тикет #{tid}</b>\n\nОт: {html.escape(u.full_name or '')} @{u.username or '—'}\nID: <code>{u.id}</code>\n\n{html.escape(text)}\n\nОтветить: <code>/answer {tid} текст</code>")
+    except Exception: pass
 
 # ==================== АДМИН ====================
 @dp.message(Command("admin"))
 async def cmd_admin(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     await message.answer(await admin_stats_text(), reply_markup=kb_admin())
-
 
 @dp.callback_query(F.data == "admin_refresh")
 async def cb_admin_refresh(cb: CallbackQuery):
-    if cb.from_user.id != ADMIN_ID:
-        await cb.answer("Нет доступа", show_alert=True)
-        return
+    if cb.from_user.id != ADMIN_ID: return await cb.answer("Нет доступа", show_alert=True)
     await cb.message.edit_text(await admin_stats_text(), reply_markup=kb_admin())
     await cb.answer("Обновлено")
 
-
 @dp.message(Command("give"))
 async def cmd_give(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     try:
         _, uid, days = message.text.split()
         await add_user(uid=int(uid))
         await execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", int(days), int(uid))
         await message.answer(f"✅ Выдано {days} дн. пользователю {uid}")
-        try:
-            await bot.send_message(int(uid), f"🎁 Тебе начислено <b>{days}</b> дней!")
-        except Exception:
-            pass
-    except Exception as e:
-        await message.answer(f"Формат: /give ID дни\n{e}")
-
+        try: await bot.send_message(int(uid), f"🎁 Тебе начислено <b>{days}</b> дней!")
+        except Exception: pass
+    except Exception as e: await message.answer(f"Формат: /give ID дни\n{e}")
 
 @dp.message(Command("take"))
 async def cmd_take(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     try:
         _, uid, days = message.text.split()
-        await execute(
-            "UPDATE users SET sub_days=GREATEST(0, sub_days-$1) WHERE user_id=$2",
-            int(days),
-            int(uid),
-        )
+        await execute("UPDATE users SET sub_days=GREATEST(0, sub_days-$1) WHERE user_id=$2", int(days), int(uid))
         await message.answer(f"✅ Снято {days} дн. у {uid}")
-    except Exception as e:
-        await message.answer(f"Формат: /take ID дни\n{e}")
-
+    except Exception as e: await message.answer(f"Формат: /take ID дни\n{e}")
 
 @dp.message(Command("refund"))
 async def cmd_refund(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     try:
         _, uid, charge = message.text.split()
         await bot.refund_star_payment(user_id=int(uid), telegram_payment_charge_id=charge)
         await execute("UPDATE payments SET refunded=1 WHERE charge_id=$1", charge)
         await message.answer("✅ Звёзды возвращены.")
-    except Exception as e:
-        await message.answer(f"Ошибка: {e}")
-
+    except Exception as e: await message.answer(f"Ошибка: {e}")
 
 @dp.message(Command("answer"))
 async def cmd_answer(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     parts = message.text.split(maxsplit=2)
-    if len(parts) < 3:
-        await message.answer("Формат: /answer ID текст")
-        return
-
+    if len(parts) < 3: return await message.answer("Формат: /answer ID текст")
     tid, text = int(parts[1]), parts[2]
     row = await fetchrow("SELECT * FROM tickets WHERE ticket_id=$1", tid)
-    if not row:
-        await message.answer("Тикет не найден.")
-        return
-
+    if not row: return await message.answer("Тикет не найден.")
     try:
         await bot.send_message(row["user_id"], f"💬 <b>Ответ по тикету #{tid}:</b>\n\n{html.escape(text)}")
         await execute("UPDATE tickets SET status='closed' WHERE ticket_id=$1", tid)
         await message.answer("✅ Отправлено.")
-    except Exception as e:
-        await message.answer(f"Ошибка: {e}")
-
+    except Exception as e: await message.answer(f"Ошибка: {e}")
 
 @dp.message(Command("broadcast"))
 async def cmd_broadcast(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
+    if message.from_user.id != ADMIN_ID: return
     parts = message.text.split(maxsplit=1)
-    if len(parts) < 2:
-        await message.answer("Формат: /broadcast текст")
-        return
-
+    if len(parts) < 2: return await message.answer("Формат: /broadcast текст")
     rows = await fetchall("SELECT user_id FROM users")
     ok = fail = 0
     for r in rows:
-        try:
-            await bot.send_message(r["user_id"], parts[1])
-            ok += 1
-        except Exception:
-            fail += 1
+        try: await bot.send_message(r["user_id"], parts[1]); ok += 1
+        except Exception: fail += 1
         await asyncio.sleep(0.05)
-
     await message.answer(f"📣 Отправлено: {ok}, ошибок: {fail}")
-
 
 # ==================== BUSINESS: ПОДКЛЮЧЕНИЕ ====================
 @dp.business_connection()
@@ -1103,219 +868,116 @@ async def on_business_connection(bc: BusinessConnection):
     await add_user(bc.user)
     try:
         if getattr(bc, "is_enabled", True):
-            await bot.send_message(
-                bc.user_chat_id,
-                "✅ <b>Vox подключён!</b>\n\n"
-                "Напиши <code>.ping</code> в любом личном чате.\n"
-                "Команды: <code>.help</code>",
-            )
+            await bot.send_message(bc.user_chat_id, "✅ <b>Vox подключён!</b>\n\nНапиши <code>.ping</code> в любом личном чате.\nКоманды: <code>.help</code>")
         else:
             await bot.send_message(bc.user_chat_id, "⚠️ Vox отключён от бизнес-аккаунта.")
-    except Exception as e:
-        log.warning("connection notify: %s", e)
-
+    except Exception as e: log.warning("connection notify: %s", e)
 
 # ==================== BUSINESS: СООБЩЕНИЯ ====================
 bg_tasks = {}
-
 KAOMOJI = ["(｡•́‿•̀｡)", "(≧◡≦)", "ʕ•ᴥ•ʔ", "(＾• ω •＾)", "(´｡• ᵕ •｡`)", "♡(ᐢ ᴥ ᐢ)"]
-PODKATY = [
-    "Ты случайно не Wi-Fi? Потому что я чувствую связь.",
-    "У тебя есть карта? Я заблудился в твоих глазах.",
-    "Если бы красота была преступлением, тебе дали бы пожизненное.",
-    "Я не фотограф, но могу представить нас вместе.",
-    "Твоя улыбка — лучшее, что случилось с этим чатом.",
-]
+PODKATY = ["Ты случайно не Wi-Fi? Потому что я чувствую связь.", "У тебя есть карта? Я заблудился в твоих глазах.", "Если бы красота была преступлением, тебе дали бы пожизненное."]
 TROLL_REPLIES = ["ага, конечно 🙂", "это ты сейчас серьёзно?", "сильное заявление", "ну ты и выдал", "допустим..."]
 TOD_TRUTH = ["Какой самый странный поиск был в твоём браузере?", "Кому ты писал(а) последним в 3 часа ночи?", "Самый стыдный момент за последний год?"]
 TOD_DARE = ["Отправь последнее фото из галереи.", "Напиши бывшему(ей) 'привет' и покажи скрин.", "Поставь мою аватарку на час."]
-
 
 @dp.business_message()
 async def on_business_message(message: types.Message):
     cid = message.business_connection_id
     owner_id, owner_chat_id = await owner_of(cid)
-
-    if not message.from_user:
-        return
-
+    if not message.from_user: return
     is_owner = message.from_user.id == owner_id
     text = message.text or message.caption
 
     m_type = m_file = None
-    if message.photo:
-        m_type, m_file = "photo", message.photo[-1].file_id
-    elif message.video:
-        m_type, m_file = "video", message.video.file_id
-    elif message.video_note:
-        m_type, m_file = "video_note", message.video_note.file_id
-    elif message.document:
-        m_type, m_file = "document", message.document.file_id
-    elif message.voice:
-        m_type, m_file = "voice", message.voice.file_id
-    elif message.audio:
-        m_type, m_file = "audio", message.audio.file_id
-    elif message.sticker:
-        m_type, m_file = "sticker", message.sticker.file_id
+    if message.photo: m_type, m_file = "photo", message.photo[-1].file_id
+    elif message.video: m_type, m_file = "video", message.video.file_id
+    elif message.video_note: m_type, m_file = "video_note", message.video_note.file_id
+    elif message.document: m_type, m_file = "document", message.document.file_id
+    elif message.voice: m_type, m_file = "voice", message.voice.file_id
+    elif message.audio: m_type, m_file = "audio", message.audio.file_id
+    elif message.sticker: m_type, m_file = "sticker", message.sticker.file_id
 
     await execute(
-        """INSERT INTO messages (message_id, chat_id, connection_id, user_id, username,
-             text, media_type, media_file_id, from_owner, date)
+        """INSERT INTO messages (message_id, chat_id, connection_id, user_id, username, text, media_type, media_file_id, from_owner, date)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-           ON CONFLICT (message_id, chat_id) DO UPDATE SET
-             text=EXCLUDED.text,
-             media_type=EXCLUDED.media_type,
-             media_file_id=EXCLUDED.media_file_id""",
-        message.message_id,
-        message.chat.id,
-        cid,
-        message.from_user.id,
-        message.from_user.username,
-        text,
-        m_type,
-        m_file,
-        1 if is_owner else 0,
-        int(message.date.timestamp()),
+           ON CONFLICT (message_id, chat_id) DO UPDATE SET text=EXCLUDED.text, media_type=EXCLUDED.media_type, media_file_id=EXCLUDED.media_file_id""",
+        message.message_id, message.chat.id, cid, message.from_user.id, message.from_user.username, text, m_type, m_file, 1 if is_owner else 0, int(message.date.timestamp()),
     )
 
     if not is_owner:
         if await is_muted(cid, message.chat.id, message.from_user.id):
-            try:
-                await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-            except Exception:
-                pass
+            try: await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
+            except Exception: pass
             return
-
         if await get_set(cid, message.chat.id, "clone", "0") == "1" and text:
-            try:
-                await message.answer(html.escape(text))
-            except Exception:
-                pass
-
+            try: await message.answer(html.escape(text))
+            except Exception: pass
         if await get_set(cid, message.chat.id, "troll", "0") == "1" and text:
             await asyncio.sleep(random.uniform(1, 2.5))
-            try:
-                await message.reply(random.choice(TROLL_REPLIES))
-            except Exception:
-                pass
-
+            try: await message.reply(random.choice(TROLL_REPLIES))
+            except Exception: pass
         if await get_set(cid, message.chat.id, "autoai", "0") == "1" and text:
-            try:
-                await bot.send_chat_action(message.chat.id, ChatAction.TYPING, business_connection_id=cid)
-            except Exception:
-                pass
-            ans = await ai_text(
-                text,
-                system="Ты — владелец этого аккаунта. Отвечай коротко в 1-2 предложения, на языке собеседника.",
-            )
-            try:
-                await message.reply(html.escape(ans)[:3000])
-            except Exception:
-                pass
-
+            try: await bot.send_chat_action(message.chat.id, ChatAction.TYPING, business_connection_id=cid)
+            except Exception: pass
+            ans = await ai_text(text, system="Ты — владелец этого аккаунта. Отвечай коротко в 1-2 предложения, на языке собеседника.")
+            try: await message.reply(html.escape(ans)[:3000])
+            except Exception: pass
         return
 
     if text and text.startswith("."):
         if not await sub_ok(owner_id):
-            try:
-                await message.reply("💎 Пробный период закончился. Продли доступ: /buy")
-            except Exception:
-                pass
+            try: await message.reply("💎 Пробный период закончился. Продли доступ: /buy")
+            except Exception: pass
             return
         await handle_business_command(message, cid, owner_id, owner_chat_id)
         return
-
-    if message.text:
-        await apply_style(message, cid)
-
+    if message.text: await apply_style(message, cid)
 
 async def apply_style(message: types.Message, cid: str):
-    chat_id = message.chat.id
-    out = message.text
-    changed = False
-
+    chat_id = message.chat.id; out = message.text; changed = False
     lang = await get_set(cid, chat_id, "language", "")
-    if lang:
-        out = await translate_text(out, lang)
-        changed = True
-
+    if lang: out = await translate_text(out, lang); changed = True
     esc = html.escape(out)
-
-    if await get_set(cid, chat_id, "kawaii", "0") == "1":
-        esc = f"{esc} {random.choice(KAOMOJI)}"
-        changed = True
-    if await get_set(cid, chat_id, "monospace", "0") == "1":
-        esc = f"<code>{esc}</code>"
-        changed = True
-    if await get_set(cid, chat_id, "bold", "0") == "1":
-        esc = f"<b>{esc}</b>"
-        changed = True
-    if await get_set(cid, chat_id, "italic", "0") == "1":
-        esc = f"<i>{esc}</i>"
-        changed = True
-    if await get_set(cid, chat_id, "underline", "0") == "1":
-        esc = f"<u>{esc}</u>"
-        changed = True
-
+    if await get_set(cid, chat_id, "kawaii", "0") == "1": esc = f"{esc} {random.choice(KAOMOJI)}"; changed = True
+    if await get_set(cid, chat_id, "monospace", "0") == "1": esc = f"<code>{esc}</code>"; changed = True
+    if await get_set(cid, chat_id, "bold", "0") == "1": esc = f"<b>{esc}</b>"; changed = True
+    if await get_set(cid, chat_id, "italic", "0") == "1": esc = f"<i>{esc}</i>"; changed = True
+    if await get_set(cid, chat_id, "underline", "0") == "1": esc = f"<u>{esc}</u>"; changed = True
     if changed:
-        try:
-            await bot.edit_message_text(
-                business_connection_id=cid,
-                chat_id=chat_id,
-                message_id=message.message_id,
-                text=esc,
-            )
-        except Exception:
-            pass
-
+        try: await bot.edit_message_text(business_connection_id=cid, chat_id=chat_id, message_id=message.message_id, text=esc)
+        except Exception: pass
 
 # ==================== ИГРЫ ====================
 def xo_winner(board):
-    lines = [(0,1,2), (3,4,5), (6,7,8), (0,3,6), (1,4,7), (2,5,8), (0,4,8), (2,4,6)]
-    for a, b, c in lines:
-        if board[a] != " " and board[a] == board[b] == board[c]:
-            return board[a]
+    for a, b, c in [(0,1,2), (3,4,5), (6,7,8), (0,3,6), (1,4,7), (2,5,8), (0,4,8), (2,4,6)]:
+        if board[a] != " " and board[a] == board[b] == board[c]: return board[a]
     return None
-
 
 def xo_text(board, status):
     cells = [v if v != " " else "▫️" for v in board]
-    return (
-        f"🎮 <b>Крестики-нолики</b>\n"
-        f"Владелец ❌ · собеседник ⭕️\n\n"
-        f"{cells[0]} {cells[1]} {cells[2]}\n"
-        f"{cells[3]} {cells[4]} {cells[5]}\n"
-        f"{cells[6]} {cells[7]} {cells[8]}\n\n"
-        f"<b>{status}</b>"
-    )
-
+    return f"🎮 <b>Крестики-нолики</b>\nВладелец ❌ · собеседник ⭕️\n\n{cells[0]} {cells[1]} {cells[2]}\n{cells[3]} {cells[4]} {cells[5]}\n{cells[6]} {cells[7]} {cells[8]}\n\n<b>{status}</b>"
 
 def xo_keyboard(game_id, board, finished=False):
     rows = []
     for r in range(3):
         row = []
         for c in range(3):
-            i = r * 3 + c
-            label = board[i] if board[i] != " " else "▫️"
+            i = r * 3 + c; label = board[i] if board[i] != " " else "▫️"
             cb = "noop" if finished or board[i] != " " else f"xo:{game_id}:{i}"
             row.append(InlineKeyboardButton(text=label, callback_data=cb))
         rows.append(row)
     rows.append([InlineKeyboardButton(text="🔄 Новая игра", callback_data=f"xo_new:{game_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-
 def mines_text(opened, mines, status):
     out = "💣 <b>Сапёр на двоих</b>\nКто попал на мину — проиграл.\n\n"
     for i in range(9):
-        if i in opened:
-            out += "💥 " if i in mines else "🟩 "
-        else:
-            out += "▫️ "
-        if i % 3 == 2:
-            out += "\n"
+        if i in opened: out += "💥 " if i in mines else "🟩 "
+        else: out += "▫️ "
+        if i % 3 == 2: out += "\n"
     out += f"\n<b>{status}</b>"
     return out
-
 
 def mines_keyboard(game_id, opened, mines, finished=False):
     rows = []
@@ -1323,1135 +985,504 @@ def mines_keyboard(game_id, opened, mines, finished=False):
         row = []
         for c in range(3):
             i = r * 3 + c
-            if i in opened:
-                label = "💥" if i in mines else "🟩"
-                cb = "noop"
-            else:
-                label = "▫️"
-                cb = "noop" if finished else f"ms:{game_id}:{i}"
+            if i in opened: label = "💥" if i in mines else "🟩"; cb = "noop"
+            else: label = "▫️"; cb = "noop" if finished else f"ms:{game_id}:{i}"
             row.append(InlineKeyboardButton(text=label, callback_data=cb))
         rows.append(row)
     rows.append([InlineKeyboardButton(text="🔄 Новая игра", callback_data=f"ms_new:{game_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-
 async def save_game(kind, game_id, data):
     data.setdefault("created", int(time.time()))
     await set_set("_games", 0, f"{kind}:{game_id}", json.dumps(data))
-
 
 async def load_game(kind, game_id):
     raw = await get_set("_games", 0, f"{kind}:{game_id}", "")
     return json.loads(raw) if raw else None
 
-
 @dp.callback_query(F.data == "noop")
-async def cb_noop(cb: CallbackQuery):
-    await cb.answer()
-
+async def cb_noop(cb: CallbackQuery): await cb.answer()
 
 @dp.callback_query(F.data.startswith("xo:"))
 async def cb_xo_move(cb: CallbackQuery):
     _, game_id, pos_s = cb.data.split(":")
     data = await load_game("xo", game_id)
-    if not data:
-        await cb.answer("Игра устарела", show_alert=True)
-        return
-
-    turn = data["turn"]
-    owner_id = data["owner_id"]
-    uid = cb.from_user.id
-
-    if turn == "X" and uid != owner_id:
-        await cb.answer("Сейчас ход владельца ❌", show_alert=True)
-        return
-    if turn == "O" and uid == owner_id:
-        await cb.answer("Сейчас ход собеседника ⭕️", show_alert=True)
-        return
-
-    board = data["board"]
-    pos = int(pos_s)
-    if board[pos] != " ":
-        await cb.answer("Клетка занята")
-        return
-
+    if not data: return await cb.answer("Игра устарела", show_alert=True)
+    turn, owner_id, uid = data["turn"], data["owner_id"], cb.from_user.id
+    if turn == "X" and uid != owner_id: return await cb.answer("Сейчас ход владельца ❌", show_alert=True)
+    if turn == "O" and uid == owner_id: return await cb.answer("Сейчас ход собеседника ⭕️", show_alert=True)
+    board = data["board"]; pos = int(pos_s)
+    if board[pos] != " ": return await cb.answer("Клетка занята")
     board[pos] = "❌" if turn == "X" else "⭕️"
-    winner = xo_winner(board)
-    finished = False
-
-    if winner:
-        status = "🏆 Победил владелец ❌" if winner == "❌" else "🏆 Победил собеседник ⭕️"
-        finished = True
-    elif " " not in board:
-        status = "🤝 Ничья"
-        finished = True
-    else:
-        data["turn"] = "O" if turn == "X" else "X"
-        status = "Ход владельца ❌" if data["turn"] == "X" else "Ход собеседника ⭕️"
-
-    data["board"] = board
-    await save_game("xo", game_id, data)
-
-    try:
-        await bot.edit_message_text(
-            business_connection_id=data["cid"],
-            chat_id=data["chat_id"],
-            message_id=data["message_id"],
-            text=xo_text(board, status),
-            reply_markup=xo_keyboard(game_id, board, finished),
-        )
-    except Exception:
-        pass
-
+    winner = xo_winner(board); finished = False
+    if winner: status = "🏆 Победил владелец ❌" if winner == "❌" else "🏆 Победил собеседник ⭕️"; finished = True
+    elif " " not in board: status = "🤝 Ничья"; finished = True
+    else: data["turn"] = "O" if turn == "X" else "X"; status = "Ход владельца ❌" if data["turn"] == "X" else "Ход собеседника ⭕️"
+    data["board"] = board; await save_game("xo", game_id, data)
+    try: await bot.edit_message_text(business_connection_id=data["cid"], chat_id=data["chat_id"], message_id=data["message_id"], text=xo_text(board, status), reply_markup=xo_keyboard(game_id, board, finished))
+    except Exception: pass
     await cb.answer()
-
 
 @dp.callback_query(F.data.startswith("xo_new:"))
 async def cb_xo_new(cb: CallbackQuery):
     _, old_id = cb.data.split(":")
     old = await load_game("xo", old_id)
-    if not old:
-        await cb.answer("Игра устарела", show_alert=True)
-        return
-
+    if not old: return await cb.answer("Игра устарела", show_alert=True)
     game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
     board = [" "] * 9
-    data = {
-        "cid": old["cid"],
-        "chat_id": old["chat_id"],
-        "message_id": old["message_id"],
-        "owner_id": old["owner_id"],
-        "board": board,
-        "turn": "X",
-    }
+    data = {"cid": old["cid"], "chat_id": old["chat_id"], "message_id": old["message_id"], "owner_id": old["owner_id"], "board": board, "turn": "X"}
     await save_game("xo", game_id, data)
-
-    try:
-        await bot.edit_message_text(
-            business_connection_id=data["cid"],
-            chat_id=data["chat_id"],
-            message_id=data["message_id"],
-            text=xo_text(board, "Ход владельца ❌"),
-            reply_markup=xo_keyboard(game_id, board),
-        )
-    except Exception:
-        pass
-
+    try: await bot.edit_message_text(business_connection_id=data["cid"], chat_id=data["chat_id"], message_id=data["message_id"], text=xo_text(board, "Ход владельца ❌"), reply_markup=xo_keyboard(game_id, board))
+    except Exception: pass
     await cb.answer("Новая игра")
-
 
 @dp.callback_query(F.data.startswith("ms:"))
 async def cb_mines_move(cb: CallbackQuery):
     _, game_id, pos_s = cb.data.split(":")
     data = await load_game("ms", game_id)
-    if not data:
-        await cb.answer("Игра устарела", show_alert=True)
-        return
-
-    turn = data["turn"]
-    owner_id = data["owner_id"]
-    uid = cb.from_user.id
-
-    if turn == "X" and uid != owner_id:
-        await cb.answer("Ход владельца", show_alert=True)
-        return
-    if turn == "O" and uid == owner_id:
-        await cb.answer("Ход собеседника", show_alert=True)
-        return
-
-    pos = int(pos_s)
-    mines = data["mines"]
-    opened = data["opened"]
-
-    if pos in opened:
-        await cb.answer("Уже открыто")
-        return
-
-    opened.append(pos)
-    finished = False
-
+    if not data: return await cb.answer("Игра устарела", show_alert=True)
+    turn, owner_id, uid = data["turn"], data["owner_id"], cb.from_user.id
+    if turn == "X" and uid != owner_id: return await cb.answer("Ход владельца", show_alert=True)
+    if turn == "O" and uid == owner_id: return await cb.answer("Ход собеседника", show_alert=True)
+    pos = int(pos_s); mines = data["mines"]; opened = data["opened"]
+    if pos in opened: return await cb.answer("Уже открыто")
+    opened.append(pos); finished = False
     if pos in mines:
         opened = list(range(9))
-        loser = "владелец" if turn == "X" else "собеседник"
-        winner = "собеседник ⭕️" if turn == "X" else "владелец ❌"
-        status = f"💥 {loser} попал на мину! Победил {winner}"
-        finished = True
+        loser = "владелец" if turn == "X" else "собеседник"; winner = "собеседник ⭕️" if turn == "X" else "владелец ❌"
+        status = f"💥 {loser} попал на мину! Победил {winner}"; finished = True
     elif len([x for x in opened if x not in mines]) >= 7:
-        opened = list(range(9))
-        status = "🎉 Все безопасные клетки открыты!"
-        finished = True
-    else:
-        data["turn"] = "O" if turn == "X" else "X"
-        status = "Ход владельца" if data["turn"] == "X" else "Ход собеседника"
-
-    data["opened"] = opened
-    await save_game("ms", game_id, data)
-
-    try:
-        await bot.edit_message_text(
-            business_connection_id=data["cid"],
-            chat_id=data["chat_id"],
-            message_id=data["message_id"],
-            text=mines_text(opened, mines, status),
-            reply_markup=mines_keyboard(game_id, opened, mines, finished),
-        )
-    except Exception:
-        pass
-
+        opened = list(range(9)); status = "🎉 Все безопасные клетки открыты!"; finished = True
+    else: data["turn"] = "O" if turn == "X" else "X"; status = "Ход владельца" if data["turn"] == "X" else "Ход собеседника"
+    data["opened"] = opened; await save_game("ms", game_id, data)
+    try: await bot.edit_message_text(business_connection_id=data["cid"], chat_id=data["chat_id"], message_id=data["message_id"], text=mines_text(opened, mines, status), reply_markup=mines_keyboard(game_id, opened, mines, finished))
+    except Exception: pass
     await cb.answer()
-
 
 @dp.callback_query(F.data.startswith("ms_new:"))
 async def cb_mines_new(cb: CallbackQuery):
     _, old_id = cb.data.split(":")
     old = await load_game("ms", old_id)
-    if not old:
-        await cb.answer("Игра устарела", show_alert=True)
-        return
-
+    if not old: return await cb.answer("Игра устарела", show_alert=True)
     game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
     mines = random.sample(range(9), 2)
-    data = {
-        "cid": old["cid"],
-        "chat_id": old["chat_id"],
-        "message_id": old["message_id"],
-        "owner_id": old["owner_id"],
-        "mines": mines,
-        "opened": [],
-        "turn": "X",
-    }
+    data = {"cid": old["cid"], "chat_id": old["chat_id"], "message_id": old["message_id"], "owner_id": old["owner_id"], "mines": mines, "opened": [], "turn": "X"}
     await save_game("ms", game_id, data)
-
-    try:
-        await bot.edit_message_text(
-            business_connection_id=data["cid"],
-            chat_id=data["chat_id"],
-            message_id=data["message_id"],
-            text=mines_text([], mines, "Ход владельца"),
-            reply_markup=mines_keyboard(game_id, [], mines),
-        )
-    except Exception:
-        pass
-
+    try: await bot.edit_message_text(business_connection_id=data["cid"], chat_id=data["chat_id"], message_id=data["message_id"], text=mines_text([], mines, "Ход владельца"), reply_markup=mines_keyboard(game_id, [], mines))
+    except Exception: pass
     await cb.answer("Новая игра")
 
-
 # ==================== BUSINESS COMMANDS ====================
-HELP_BUSINESS = (
-    "📜 <b>Команды Vox</b>\n\n"
-    "<b>Инфо:</b> .help .ping .online .info .who .calc .weather .time .password .crypto\n"
-    "<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n"
-    "<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n"
-    "<b>Игры:</b> .xo .mins .dice .casino .tod\n"
-    "<b>Голос:</b> .tts .voicefx\n"
-    "<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n"
-    "<b>AI:</b> .ai .autoai\n"
-    "<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
-)
-
+HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
 
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
-    raw = message.text
-    parts = raw.split(maxsplit=1)
-    cmd = parts[0].lower()
-    arg = parts[1].strip() if len(parts) > 1 else ""
-    chat_id = message.chat.id
-    reply = message.reply_to_message
-
+    raw = message.text; parts = raw.split(maxsplit=1); cmd = parts[0].lower(); arg = parts[1].strip() if len(parts) > 1 else ""
+    chat_id = message.chat.id; reply = message.reply_to_message
     async def edit(txt, reply_markup=None):
-        try:
-            await bot.edit_message_text(
-                business_connection_id=cid,
-                chat_id=chat_id,
-                message_id=message.message_id,
-                text=txt,
-                reply_markup=reply_markup,
-            )
-        except Exception:
-            pass
+        try: await bot.edit_message_text(business_connection_id=cid, chat_id=chat_id, message_id=message.message_id, text=txt, reply_markup=reply_markup)
+        except Exception: pass
 
-    if cmd == ".help":
-        await edit(HELP_BUSINESS)
-
+    if cmd == ".help": await edit(HELP_BUSINESS)
     elif cmd == ".ping":
-        t0 = time.monotonic()
-        await edit("🏓 pong")
-        await edit(f"🏓 pong — {int((time.monotonic() - t0) * 1000)} мс")
-
+        t0 = time.monotonic(); await edit("🏓 pong"); await edit(f"🏓 pong — {int((time.monotonic() - t0) * 1000)} мс")
     elif cmd == ".online":
-        on = await toggle_set(cid, chat_id, "online")
-        key = (cid, chat_id, "online")
-        old = bg_tasks.pop(key, None)
-        if old:
-            old.cancel()
-
+        on = await toggle_set(cid, chat_id, "online"); key = (cid, chat_id, "online"); old = bg_tasks.pop(key, None)
+        if old: old.cancel()
         if on:
             async def keep_online():
                 while True:
-                    try:
-                        await bot.send_chat_action(chat_id, ChatAction.TYPING, business_connection_id=cid)
-                    except Exception:
-                        return
+                    try: await bot.send_chat_action(chat_id, ChatAction.TYPING, business_connection_id=cid)
+                    except Exception: return
                     await asyncio.sleep(4)
-
-            bg_tasks[key] = asyncio.create_task(keep_online())
-            await edit("🟢 Вечный онлайн включён")
-        else:
-            await edit("⚪️ Вечный онлайн выключен")
-
+            bg_tasks[key] = asyncio.create_task(keep_online()); await edit("🟢 Вечный онлайн включён")
+        else: await edit("⚪️ Вечный онлайн выключен")
     elif cmd == ".fuck":
         for f in ["⬛", "⬛⬛", "⬛⬛⬛", "⬛⬛⬛⬛", "⬛⬛⬛⬛⬛", "⬛⬛⬛⬛", "⬛⬛⬛", "⬛⬛", "⬛"]:
-            await edit(f)
-            await asyncio.sleep(0.25)
+            await edit(f); await asyncio.sleep(0.25)
         await edit("<b>ПОШЁЛ НАХУЙ</b>")
-
     elif cmd == ".love":
         for f in ["❤️", "❤️🧡", "❤️🧡💛", "❤️🧡💛💚", "❤️🧡💛💚💙", "❤️🧡💛💚💙💜", "💜💙💚💛🧡❤️", "💖", "💘", "💝"]:
-            await edit(f)
-            await asyncio.sleep(0.3)
+            await edit(f); await asyncio.sleep(0.3)
         await edit("💖 я тебя люблю 💖")
-
     elif cmd == ".gay":
         target = reply.from_user.first_name if reply else message.from_user.first_name
-        for _ in range(5):
-            await edit(f"🌈 Сканирую {html.escape(target or '')}... {random.randint(0, 100)}%")
-            await asyncio.sleep(0.3)
+        for _ in range(5): await edit(f"🌈 Сканирую {html.escape(target or '')}... {random.randint(0, 100)}%"); await asyncio.sleep(0.3)
         await edit(f"🌈 {html.escape(target or '')} — <b>{random.randint(0, 100)}%</b> гей.")
-
     elif cmd == ".secret":
         hidden = arg or "это секрет"
-        for f in ["▱▱▱▱▱", "▰▱▱▱▱", "▰▰▱▱▱", "▰▰▰▱▱", "▰▰▰▰▱", "▰▰▰▰▰"]:
-            await edit(f"🔐 {f}")
-            await asyncio.sleep(0.3)
+        for f in ["▱▱▱▱▱", "▰▱▱▱▱", "▰▰▱▱▱", "▰▰▰▱▱", "▰▰▰▰▱", "▰▰▰▰▰"]: await edit(f"🔐 {f}"); await asyncio.sleep(0.3)
         await edit(f"🔓 <tg-spoiler>{html.escape(hidden)}</tg-spoiler>")
-
     elif cmd == ".type":
-        if not arg:
-            await edit("Формат: .type текст")
-            return
+        if not arg: return await edit("Формат: .type текст")
         cur = ""
-        for ch in arg:
-            cur += ch
-            await asyncio.sleep(0.08)
-            await edit(html.escape(cur) + "▌")
+        for ch in arg: cur += ch; await asyncio.sleep(0.08); await edit(html.escape(cur) + "▌")
         await edit(html.escape(arg))
-
-    elif cmd == ".podkat":
-        await edit(random.choice(PODKATY))
-
+    elif cmd == ".podkat": await edit(random.choice(PODKATY))
     elif cmd == ".troll":
-        on = await toggle_set(cid, chat_id, "troll")
-        await edit("😈 Подколы включены" if on else "😇 Подколы выключены")
-
+        on = await toggle_set(cid, chat_id, "troll"); await edit("😈 Подколы включены" if on else "😇 Подколы выключены")
     elif cmd == ".info":
         u = reply.from_user if reply else message.from_user
-        await edit(
-            f"👤 <b>Информация</b>\n"
-            f"Имя: {html.escape(u.first_name or '')} {html.escape(u.last_name or '')}\n"
-            f"@{u.username or '—'}\n"
-            f"ID: <code>{u.id}</code>\n"
-            f"Премиум: {'да' if u.is_premium else 'нет'}\n"
-            f"Язык: {u.language_code or '—'}"
-        )
-
+        await edit(f"👤 <b>Информация</b>\nИмя: {html.escape(u.first_name or '')} {html.escape(u.last_name or '')}\n@{u.username or '—'}\nID: <code>{u.id}</code>\nПремиум: {'да' if u.is_premium else 'нет'}\nЯзык: {u.language_code or '—'}")
     elif cmd == ".who":
-        u = reply.from_user if reply else message.from_user
-        ava = "—"
-        try:
-            ch = await bot.get_chat(u.id)
-            if ch.photo:
-                ava = "есть"
-        except Exception:
-            pass
-        await edit(
-            f"╭─────────────────\n│ 🪪 <b>WHOIS</b>\n├─────────────────\n"
-            f"│ Имя: {html.escape(u.full_name or '')}\n│ @{u.username or 'нет'}\n"
-            f"│ ID: <code>{u.id}</code>\n│ Premium: {'⭐ да' if u.is_premium else '— нет'}\n"
-            f"│ Бот: {'да' if u.is_bot else 'нет'}\n│ Аватар: {ava}\n╰─────────────────"
-        )
-
+        u = reply.from_user if reply else message.from_user; ava = "—"
+        try: ch = await bot.get_chat(u.id); ava = "есть" if ch.photo else "—"
+        except Exception: pass
+        await edit(f"╭─────────────────\n│ 🪪 <b>WHOIS</b>\n├─────────────────\n│ Имя: {html.escape(u.full_name or '')}\n│ @{u.username or 'нет'}\n│ ID: <code>{u.id}</code>\n│ Premium: {'⭐ да' if u.is_premium else '— нет'}\n│ Бот: {'да' if u.is_bot else 'нет'}\n│ Аватар: {ava}\n╰─────────────────")
     elif cmd == ".calc":
         expr = arg.replace("^", "**").replace(",", ".").replace("×", "*").replace("÷", "/")
-        if not expr or not re.fullmatch(r"[0-9+\-*/(). %]+", expr):
-            await edit("🧮 Формат: .calc 2+2*5")
-            return
-        try:
-            res = eval(expr, {"__builtins__": {}}, {})
-            await edit(f"🧮 <code>{html.escape(arg)}</code> = <b>{res}</b>")
-        except Exception:
-            await edit("🧮 Не могу посчитать.")
-
+        if not expr or not re.fullmatch(r"[0-9+\-*/(). %]+", expr): return await edit("🧮 Формат: .calc 2+2*5")
+        try: res = eval(expr, {"__builtins__": {}}, {}); await edit(f"🧮 <code>{html.escape(arg)}</code> = <b>{res}</b>")
+        except Exception: await edit("🧮 Не могу посчитать.")
     elif cmd == ".weather":
         city = arg or "Москва"
-        try:
-            t = await http_text(
-                f"https://wttr.in/{urllib.parse.quote(city)}"
-                f"?format=%l:+%c+%t,+ощущается+%f,+ветер+%w,+влажность+%h&lang=ru"
-            )
-            await edit(f"🌤 {html.escape(t.strip())}")
-        except Exception:
-            await edit("🌤 Не удалось получить погоду.")
-
+        try: t = await http_text(f"https://wttr.in/{urllib.parse.quote(city)}?format=%l:+%c+%t,+ощущается+%f,+ветер+%w,+влажность+%h&lang=ru"); await edit(f"🌤 {html.escape(t.strip())}")
+        except Exception: await edit("🌤 Не удалось получить погоду.")
     elif cmd == ".time":
         city = arg or "Москва"
-        try:
-            t = await http_text(f"https://wttr.in/{urllib.parse.quote(city)}?format=%l:+%T+(%Z)")
-            await edit(f"🕒 {html.escape(t.strip())}")
-        except Exception:
-            await edit("🕒 Не удалось получить время.")
-
+        try: t = await http_text(f"https://wttr.in/{urllib.parse.quote(city)}?format=%l:+%T+(%Z)"); await edit(f"🕒 {html.escape(t.strip())}")
+        except Exception: await edit("🕒 Не удалось получить время.")
     elif cmd == ".password":
-        try:
-            n = max(6, min(64, int(arg))) if arg else 16
-        except ValueError:
-            n = 16
-        pwd = "".join(secrets.choice(string.ascii_letters + string.digits + "!@#$%^&*-_") for _ in range(n))
-        await edit(f"🔑 <code>{html.escape(pwd)}</code>")
-
+        try: n = max(6, min(64, int(arg))) if arg else 16
+        except ValueError: n = 16
+        pwd = "".join(secrets.choice(string.ascii_letters + string.digits + "!@#$%^&*-_") for _ in range(n)); await edit(f"🔑 <code>{html.escape(pwd)}</code>")
     elif cmd == ".crypto":
         a = arg.split()
-        if len(a) < 2:
-            await edit("💱 Формат: .crypto 1 btc usd")
-            return
+        if len(a) < 2: return await edit("💱 Формат: .crypto 1 btc usd")
         try:
-            first_num = a[0].replace(".", "", 1).isdigit()
-            amount = float(a[0]) if first_num else 1.0
-            coin = a[1] if first_num else a[0]
-            vs = (a[2] if len(a) > 2 else "usd").lower()
-            ids = {
-                "btc": "bitcoin",
-                "eth": "ethereum",
-                "ton": "the-open-network",
-                "usdt": "tether",
-                "sol": "solana",
-                "doge": "dogecoin",
-                "bnb": "binancecoin",
-                "xrp": "ripple",
-                "not": "notcoin",
-            }
-            coin_id = ids.get(coin.lower(), coin.lower())
-            d = await http_json(f"https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies={vs}")
-            price = d[coin_id][vs]
-            await edit(f"💱 <b>{amount} {coin.upper()}</b> = <b>{round(price * amount, 4)} {vs.upper()}</b>")
-        except Exception:
-            await edit("💱 Не нашёл такую пару.")
-
+            first_num = a[0].replace(".", "", 1).isdigit(); amount = float(a[0]) if first_num else 1.0
+            coin = a[1] if first_num else a[0]; vs = (a[2] if len(a) > 2 else "usd").lower()
+            ids = {"btc": "bitcoin", "eth": "ethereum", "ton": "the-open-network", "usdt": "tether", "sol": "solana", "doge": "dogecoin", "bnb": "binancecoin", "xrp": "ripple", "not": "notcoin"}
+            coin_id = ids.get(coin.lower(), coin.lower()); d = await http_json(f"https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies={vs}")
+            await edit(f"💱 <b>{amount} {coin.upper()}</b> = <b>{round(d[coin_id][vs] * amount, 4)} {vs.upper()}</b>")
+        except Exception: await edit("💱 Не нашёл такую пару.")
     elif cmd in (".kawaii", ".bold", ".italic", ".underline", ".monospace", ".clone"):
-        key = cmd[1:]
-        on = await toggle_set(cid, chat_id, key)
-        names = {
-            "kawaii": "Кавай",
-            "bold": "Жирный",
-            "italic": "Курсив",
-            "underline": "Подчёркнутый",
-            "monospace": "Моноширинный",
-            "clone": "Клон",
-        }
+        key = cmd[1:]; on = await toggle_set(cid, chat_id, key)
+        names = {"kawaii": "Кавай", "bold": "Жирный", "italic": "Курсив", "underline": "Подчёркнутый", "monospace": "Моноширинный", "clone": "Клон"}
         await edit(f"{'✅' if on else '❌'} {names[key]} {'включён' if on else 'выключен'}")
-
     elif cmd == ".language":
-        if arg.lower() in ("off", "выкл", ""):
-            await set_set(cid, chat_id, "language", "")
-            await edit("🌐 Автоперевод выключен")
-        else:
-            await set_set(cid, chat_id, "language", arg.lower()[:5])
-            await edit(f"🌐 Автоперевод: <b>{html.escape(arg.lower())}</b>")
-
+        if arg.lower() in ("off", "выкл", ""): await set_set(cid, chat_id, "language", ""); await edit("🌐 Автоперевод выключен")
+        else: await set_set(cid, chat_id, "language", arg.lower()[:5]); await edit(f"🌐 Автоперевод: <b>{html.escape(arg.lower())}</b>")
     elif cmd == ".xo":
-        game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
-        board = [" "] * 9
-        data = {
-            "cid": cid,
-            "chat_id": chat_id,
-            "message_id": message.message_id,
-            "owner_id": owner_id,
-            "board": board,
-            "turn": "X",
-        }
-        await save_game("xo", game_id, data)
-        await edit(xo_text(board, "Ход владельца ❌"), reply_markup=xo_keyboard(game_id, board))
-
+        game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]; board = [" "] * 9
+        data = {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "owner_id": owner_id, "board": board, "turn": "X"}
+        await save_game("xo", game_id, data); await edit(xo_text(board, "Ход владельца ❌"), reply_markup=xo_keyboard(game_id, board))
     elif cmd == ".mins":
-        game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
-        mines = random.sample(range(9), 2)
-        data = {
-            "cid": cid,
-            "chat_id": chat_id,
-            "message_id": message.message_id,
-            "owner_id": owner_id,
-            "mines": mines,
-            "opened": [],
-            "turn": "X",
-        }
-        await save_game("ms", game_id, data)
-        await edit(mines_text([], mines, "Ход владельца"), reply_markup=mines_keyboard(game_id, [], mines))
-
+        game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]; mines = random.sample(range(9), 2)
+        data = {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "owner_id": owner_id, "mines": mines, "opened": [], "turn": "X"}
+        await save_game("ms", game_id, data); await edit(mines_text([], mines, "Ход владельца"), reply_markup=mines_keyboard(game_id, [], mines))
     elif cmd == ".dice":
-        try:
-            await bot.send_dice(chat_id, emoji=DiceEmoji.DICE, business_connection_id=cid)
-        except Exception:
-            await message.answer_dice(emoji=DiceEmoji.DICE)
-
+        try: await bot.send_dice(chat_id, emoji=DiceEmoji.DICE, business_connection_id=cid)
+        except Exception: await message.answer_dice(emoji=DiceEmoji.DICE)
     elif cmd == ".casino":
-        try:
-            await bot.send_dice(chat_id, emoji=DiceEmoji.SLOT_MACHINE, business_connection_id=cid)
-        except Exception:
-            await message.answer_dice(emoji=DiceEmoji.SLOT_MACHINE)
-
+        try: await bot.send_dice(chat_id, emoji=DiceEmoji.SLOT_MACHINE, business_connection_id=cid)
+        except Exception: await message.answer_dice(emoji=DiceEmoji.SLOT_MACHINE)
     elif cmd == ".tod":
-        if random.random() < 0.5:
-            await edit(f"🎲 <b>ПРАВДА</b>\n\n{random.choice(TOD_TRUTH)}")
-        else:
-            await edit(f"🎲 <b>ДЕЙСТВИЕ</b>\n\n{random.choice(TOD_DARE)}")
-
+        if random.random() < 0.5: await edit(f"🎲 <b>ПРАВДА</b>\n\n{random.choice(TOD_TRUTH)}")
+        else: await edit(f"🎲 <b>ДЕЙСТВИЕ</b>\n\n{random.choice(TOD_DARE)}")
     elif cmd == ".tts":
-        if not HAS_GTTS:
-            await edit("⚠️ gTTS не установлен.")
-            return
+        if not HAS_GTTS: return await edit("⚠️ gTTS не установлен.")
         txt = arg or (reply.text if reply and reply.text else "")
-        if not txt:
-            await edit("Формат: .tts текст")
-            return
+        if not txt: return await edit("Формат: .tts текст")
         lang = "ru"
-        if txt.lower().startswith("en "):
-            lang, txt = "en", txt[3:]
-
-        await edit("🎙 Записываю...")
-        mp3, ogg = tmp("tts.mp3"), tmp("tts.ogg")
+        if txt.lower().startswith("en "): lang, txt = "en", txt[3:]
+        await edit("🎙 Записываю..."); mp3, ogg = tmp("tts.mp3"), tmp("tts.ogg")
         try:
             await asyncio.to_thread(lambda: gTTS(text=txt, lang=lang).save(mp3))
-            if await run_ff(["-i", mp3, "-c:a", "libopus", "-b:a", "48k", ogg]):
-                await bot.send_voice(chat_id, FSInputFile(ogg), business_connection_id=cid)
-            else:
-                await bot.send_audio(chat_id, FSInputFile(mp3), business_connection_id=cid)
+            if await run_ff(["-i", mp3, "-c:a", "libopus", "-b:a", "48k", ogg]): await bot.send_voice(chat_id, FSInputFile(ogg), business_connection_id=cid)
+            else: await bot.send_audio(chat_id, FSInputFile(mp3), business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (mp3, ogg):
-                if os.path.exists(f):
-                    os.remove(f)
-
+                if os.path.exists(f): os.remove(f)
     elif cmd == ".voicefx":
         src = reply
-        if not src or not (src.voice or src.audio or src.video):
-            await edit("Реплай на голосовое. FX: бас, хелий, робот, эхо, быстро, медленно")
-            return
+        if not src or not (src.voice or src.audio or src.video): return await edit("Реплай на голосовое. FX: бас, хелий, робот, эхо, быстро, медленно")
         fx = (arg or "бас").lower()
-        filters = {
-            "бас": "asetrate=44100*0.8,aresample=44100,atempo=1.25,bass=g=15",
-            "хелий": "asetrate=44100*1.5,aresample=44100,atempo=0.667",
-            "робот": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512",
-            "эхо": "aecho=0.8:0.9:500:0.3",
-            "быстро": "atempo=1.5",
-            "медленно": "atempo=0.7",
-        }
-        if fx not in filters:
-            await edit("FX: бас, хелий, робот, эхо, быстро, медленно")
-            return
-
+        filters = {"бас": "asetrate=44100*0.8,aresample=44100,atempo=1.25,bass=g=15", "хелий": "asetrate=44100*1.5,aresample=44100,atempo=0.667", "робот": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512", "эхо": "aecho=0.8:0.9:500:0.3", "быстро": "atempo=1.5", "медленно": "atempo=0.7"}
+        if fx not in filters: return await edit("FX: бас, хелий, робот, эхо, быстро, медленно")
         await edit("🎛 Обрабатываю...")
-        fid = (src.voice or src.audio or src.video).file_id
-        src_p, out_p = tmp("fx_in.bin"), tmp("fx_out.ogg")
+        fid = (src.voice or src.audio or src.video).file_id; src_p, out_p = tmp("fx_in.bin"), tmp("fx_out.ogg")
         try:
             await bot.download(fid, destination=src_p)
             if await run_ff(["-i", src_p, "-af", filters[fx], "-c:a", "libopus", out_p]):
                 await bot.send_voice(chat_id, FSInputFile(out_p), business_connection_id=cid)
                 await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-            else:
-                await edit("⚠️ ffmpeg не найден.")
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+            else: await edit("⚠️ ffmpeg не найден.")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (src_p, out_p):
-                if os.path.exists(f):
-                    os.remove(f)
-
+                if os.path.exists(f): os.remove(f)
     elif cmd == ".watermark":
-        if not HAS_PIL:
-            await edit("⚠️ Pillow не установлен.")
-            return
-        if not reply or not reply.photo:
-            await edit("Реплай на фото: .watermark текст")
-            return
-
-        wm = arg or "Vox"
-        await edit("🖼 Наношу...")
-        src_p, out_p = tmp("wm.jpg"), tmp("wm_out.jpg")
+        if not HAS_PIL: return await edit("⚠️ Pillow не установлен.")
+        if not reply or not reply.photo: return await edit("Реплай на фото: .watermark текст")
+        wm = arg or "Vox"; await edit("🖼 Наношу..."); src_p, out_p = tmp("wm.jpg"), tmp("wm_out.jpg")
         try:
             await bot.download(reply.photo[-1].file_id, destination=src_p)
-
             def draw():
-                im = Image.open(src_p).convert("RGB")
-                d = ImageDraw.Draw(im)
+                im = Image.open(src_p).convert("RGB"); d = ImageDraw.Draw(im)
                 size = max(20, im.width // 15)
-                try:
-                    font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-                except Exception:
-                    font = ImageFont.load_default()
-                bb = d.textbbox((0, 0), wm, font=font)
-                x = im.width - (bb[2] - bb[0]) - 20
-                y = im.height - (bb[3] - bb[1]) - 20
-                d.text((x + 2, y + 2), wm, font=font, fill=(0, 0, 0))
-                d.text((x, y), wm, font=font, fill=(255, 255, 255))
-                im.save(out_p, quality=92)
-
+                try: font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+                except Exception: font = ImageFont.load_default()
+                bb = d.textbbox((0, 0), wm, font=font); x = im.width - (bb[2] - bb[0]) - 20; y = im.height - (bb[3] - bb[1]) - 20
+                d.text((x + 2, y + 2), wm, font=font, fill=(0, 0, 0)); d.text((x, y), wm, font=font, fill=(255, 255, 255)); im.save(out_p, quality=92)
             await asyncio.to_thread(draw)
             await bot.send_photo(chat_id, FSInputFile(out_p), business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (src_p, out_p):
-                if os.path.exists(f):
-                    os.remove(f)
-
+                if os.path.exists(f): os.remove(f)
     elif cmd == ".story":
-        if not HAS_PIL:
-            await edit("⚠️ Pillow не установлен.")
-            return
-        if not reply or not reply.photo:
-            await edit("Реплай на фото.")
-            return
-
-        await edit("✂️ Режу на 3×3...")
-        src_p = tmp("st.jpg")
-        files = []
+        if not HAS_PIL: return await edit("⚠️ Pillow не установлен.")
+        if not reply or not reply.photo: return await edit("Реплай на фото.")
+        await edit("✂️ Режу на 3×3..."); src_p = tmp("st.jpg"); files = []
         try:
             await bot.download(reply.photo[-1].file_id, destination=src_p)
-
             def cut():
-                im = Image.open(src_p).convert("RGB")
-                w, h = im.width // 3, im.height // 3
+                im = Image.open(src_p).convert("RGB"); w, h = im.width // 3, im.height // 3
                 for r in range(3):
                     for c in range(3):
-                        part = im.crop((c * w, r * h, (c + 1) * w, (r + 1) * h))
-                        p = tmp(f"st_{r}{c}.jpg")
-                        part.save(p, quality=92)
-                        files.append(p)
-
+                        part = im.crop((c * w, r * h, (c + 1) * w, (r + 1) * h)); p = tmp(f"st_{r}{c}.jpg"); part.save(p, quality=92); files.append(p)
             await asyncio.to_thread(cut)
-
-            for p in files:
-                await bot.send_photo(chat_id, FSInputFile(p), business_connection_id=cid)
-                await asyncio.sleep(0.3)
-
+            for p in files: await bot.send_photo(chat_id, FSInputFile(p), business_connection_id=cid); await asyncio.sleep(0.3)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in files + [src_p]:
-                if os.path.exists(f):
-                    os.remove(f)
-
+                if os.path.exists(f): os.remove(f)
     elif cmd in (".circle", ".round"):
         src = reply
-        if not src or not (src.video or src.animation or src.document):
-            await edit("Реплай на видео или GIF.")
-            return
-
-        await edit("⭕️ Делаю кружок...")
-        fid = (src.video or src.animation or src.document).file_id
-        src_p, out_p = tmp("c_in.mp4"), tmp("c_out.mp4")
+        if not src or not (src.video or src.animation or src.document): return await edit("Реплай на видео или GIF.")
+        await edit("⭕️ Делаю кружок..."); fid = (src.video or src.animation or src.document).file_id; src_p, out_p = tmp("c_in.mp4"), tmp("c_out.mp4")
         try:
-            await bot.download(fid, destination=src_p)
-            vf = "crop='min(iw,ih)':'min(iw,ih)',scale=512:512,fps=30"
-            ok = await run_ff([
-                "-i", src_p,
-                "-t", "60",
-                "-vf", vf,
-                "-c:v", "libx264",
-                "-preset", "fast",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "96k",
-                out_p,
-            ])
+            await bot.download(fid, destination=src_p); vf = "crop='min(iw,ih)':'min(iw,ih)',scale=512:512,fps=30"
+            ok = await run_ff(["-i", src_p, "-t", "60", "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", out_p])
             if ok:
                 await bot.send_video_note(chat_id, FSInputFile(out_p), business_connection_id=cid)
                 await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-            else:
-                await edit("⚠️ ffmpeg не найден.")
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+            else: await edit("⚠️ ffmpeg не найден.")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (src_p, out_p):
-                if os.path.exists(f):
-                    os.remove(f)
-
+                if os.path.exists(f): os.remove(f)
     elif cmd == ".qr":
         data = arg or (reply.text if reply and reply.text else "")
-        if not data:
-            await edit("Формат: .qr текст")
-            return
+        if not data: return await edit("Формат: .qr текст")
         url = "https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=10&data=" + urllib.parse.quote(data, safe="")
         try:
             await bot.send_photo(chat_id, URLInputFile(url), business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
-
+        except Exception as e: await edit(f"⚠️ {e}")
     elif cmd in (".tt", ".inst", ".yt"):
-        if not HAS_YTDLP:
-            await edit("⚠️ yt-dlp не установлен.")
-            return
-
+        if not HAS_YTDLP: return await edit("⚠️ yt-dlp не установлен.")
         link = arg or (reply.text if reply and reply.text else "")
-        if not link.startswith("http"):
-            await edit(f"Формат: {cmd} ссылка")
-            return
-
-        await edit("⬇️ Скачиваю...")
-        out_p = tmp("dl.mp4")
+        if not link.startswith("http"): return await edit(f"Формат: {cmd} ссылка")
+        await edit("⬇️ Скачиваю..."); out_p = tmp("dl.mp4")
         try:
             def dl():
-                opts = {
-                    "outtmpl": out_p,
-                    "format": "mp4/best[filesize<50M]/best",
-                    "quiet": True,
-                    "noplaylist": True,
-                    "max_filesize": 50 * 1024 * 1024,
-                }
-                with yt_dlp.YoutubeDL(opts) as y:
-                    y.download([link])
-
+                opts = {"outtmpl": out_p, "format": "mp4/best[filesize<50M]/best", "quiet": True, "noplaylist": True, "max_filesize": 50 * 1024 * 1024}
+                with yt_dlp.YoutubeDL(opts) as y: y.download([link])
             await asyncio.to_thread(dl)
             await bot.send_video(chat_id, FSInputFile(out_p), business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
-            if os.path.exists(out_p):
-                os.remove(out_p)
-
+            if os.path.exists(out_p): os.remove(out_p)
     elif cmd == ".music":
-        if not HAS_YTDLP:
-            await edit("⚠️ yt-dlp не установлен.")
-            return
-        if not arg:
-            await edit("Формат: .music название")
-            return
-
-        await edit(f"🎵 Ищу «{html.escape(arg)}»...")
-        out_tpl = tmp("mus.%(ext)s")
-        final = None
+        if not HAS_YTDLP: return await edit("⚠️ yt-dlp не установлен.")
+        if not arg: return await edit("Формат: .music название")
+        await edit(f"🎵 Ищу «{html.escape(arg)}»..."); out_tpl = tmp("mus.%(ext)s"); final = None
         try:
             def dl():
                 nonlocal final
-                opts = {
-                    "outtmpl": out_tpl,
-                    "format": "bestaudio/best",
-                    "quiet": True,
-                    "noplaylist": True,
-                    "default_search": "ytsearch1",
-                    "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}],
-                }
+                opts = {"outtmpl": out_tpl, "format": "bestaudio/best", "quiet": True, "noplaylist": True, "default_search": "ytsearch1", "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}]}
                 with yt_dlp.YoutubeDL(opts) as y:
                     info = y.extract_info(arg, download=True)
-                    if "entries" in info:
-                        info = info["entries"][0]
+                    if "entries" in info: info = info["entries"][0]
                     final = y.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
-
             await asyncio.to_thread(dl)
             await bot.send_audio(chat_id, FSInputFile(final), business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
+        except Exception as e: await edit(f"⚠️ {e}")
         finally:
-            if final and os.path.exists(final):
-                os.remove(final)
-
+            if final and os.path.exists(final): os.remove(final)
     elif cmd == ".copytg":
-        if not reply:
-            await edit("Реплай на сообщение.")
-            return
-
-        u = reply.from_user
-        await edit("👤 Копирую профиль...")
+        if not reply: return await edit("Реплай на сообщение.")
+        u = reply.from_user; await edit("👤 Копирую профиль...")
         try:
             ch = await bot.get_chat(u.id)
-            await bot.set_business_account_name(
-                business_connection_id=cid,
-                first_name=u.first_name or "User",
-                last_name=u.last_name or "",
-            )
-            if getattr(ch, "bio", None):
-                await bot.set_business_account_bio(business_connection_id=cid, bio=ch.bio)
+            await bot.set_business_account_name(business_connection_id=cid, first_name=u.first_name or "User", last_name=u.last_name or "")
+            if getattr(ch, "bio", None): await bot.set_business_account_bio(business_connection_id=cid, bio=ch.bio)
             await edit("✅ Профиль скопирован.")
-        except Exception as e:
-            await edit(f"⚠️ Нет прав на управление профилем.\n{e}")
-
+        except Exception as e: await edit(f"⚠️ Нет прав на управление профилем.\n{e}")
     elif cmd == ".ai":
         q = arg or ((reply.text or reply.caption) if reply else "") or ""
-        if not q:
-            await edit("Формат: .ai вопрос")
-            return
-
-        for frame in ["🤖 ▱▱▱▱▱", "🤖 ▰▰▱▱▱", "🤖 ▰▰▰▰▱", "🤖 ▰▰▰▰▰"]:
-            await edit(frame)
-            await asyncio.sleep(0.4)
-
+        if not q: return await edit("Формат: .ai вопрос")
+        for frame in ["🤖 ▱▱▱▱▱", "🤖 ▰▰▱▱▱", "🤖 ▰▰▰▰▱", "🤖 ▰▰▰▰▰"]: await edit(frame); await asyncio.sleep(0.4)
         ans = await ai_text(q, system="Отвечай полезно и кратко, на языке вопроса.")
         await edit(html.escape(ans)[:4000])
-
     elif cmd == ".autoai":
-        on = await toggle_set(cid, chat_id, "autoai")
-        await edit("🤖 Авто-AI включён" if on else "🤖 Авто-AI выключен")
-
+        on = await toggle_set(cid, chat_id, "autoai"); await edit("🤖 Авто-AI включён" if on else "🤖 Авто-AI выключен")
     elif cmd == ".mute":
-        if not reply:
-            await edit("Реплай на сообщение.")
-            return
-        await execute(
-            """INSERT INTO mutes (connection_id, chat_id, user_id)
-               VALUES ($1,$2,$3)
-               ON CONFLICT (connection_id, chat_id, user_id) DO NOTHING""",
-            cid,
-            chat_id,
-            reply.from_user.id,
-        )
+        if not reply: return await edit("Реплай на сообщение.")
+        await execute("INSERT INTO mutes (connection_id, chat_id, user_id) VALUES ($1,$2,$3) ON CONFLICT (connection_id, chat_id, user_id) DO NOTHING", cid, chat_id, reply.from_user.id)
         await edit(f"🔇 {html.escape(reply.from_user.first_name or '')} замучен.")
-
     elif cmd == ".unmute":
-        if not reply:
-            await edit("Реплай на сообщение.")
-            return
-        await execute(
-            "DELETE FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3",
-            cid,
-            chat_id,
-            reply.from_user.id,
-        )
+        if not reply: return await edit("Реплай на сообщение.")
+        await execute("DELETE FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3", cid, chat_id, reply.from_user.id)
         await edit(f"🔊 {html.escape(reply.from_user.first_name or '')} размучен.")
-
     elif cmd == ".pin":
-        if not reply:
-            await edit("Реплай на сообщение.")
-            return
+        if not reply: return await edit("Реплай на сообщение.")
         try:
             await bot.pin_chat_message(chat_id, reply.message_id, business_connection_id=cid, disable_notification=True)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
-
+        except Exception as e: await edit(f"⚠️ {e}")
     elif cmd == ".unpin":
         try:
-            if reply:
-                await bot.unpin_chat_message(chat_id, message_id=reply.message_id, business_connection_id=cid)
-            else:
-                await bot.unpin_chat_message(chat_id, business_connection_id=cid)
+            if reply: await bot.unpin_chat_message(chat_id, message_id=reply.message_id, business_connection_id=cid)
+            else: await bot.unpin_chat_message(chat_id, business_connection_id=cid)
             await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception as e:
-            await edit(f"⚠️ {e}")
-
+        except Exception as e: await edit(f"⚠️ {e}")
     elif cmd == ".spam":
         a = arg.split(maxsplit=2)
         try:
             count = max(1, min(50, int(a[0])))
-            if len(a) >= 3 and re.fullmatch(r"\d+(\.\d+)?", a[1]):
-                delay, txt = max(0.5, float(a[1])), a[2]
-            else:
-                delay, txt = 0.8, arg.split(maxsplit=1)[1]
-        except Exception:
-            await edit("Формат: .spam 10 текст")
-            return
-
-        key = (cid, chat_id, "spam")
-        old = bg_tasks.pop(key, None)
-        if old:
-            old.cancel()
-
-        try:
-            await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-        except Exception:
-            pass
-
+            if len(a) >= 3 and re.fullmatch(r"\d+(\.\d+)?", a[1]): delay, txt = max(0.5, float(a[1])), a[2]
+            else: delay, txt = 0.8, arg.split(maxsplit=1)[1]
+        except Exception: return await edit("Формат: .spam 10 текст")
+        key = (cid, chat_id, "spam"); old = bg_tasks.pop(key, None)
+        if old: old.cancel()
+        try: await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
+        except Exception: pass
         async def spam_loop():
             try:
                 for _ in range(count):
-                    await bot.send_message(chat_id, html.escape(txt), business_connection_id=cid)
-                    await asyncio.sleep(delay)
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-            finally:
-                bg_tasks.pop(key, None)
-
+                    await bot.send_message(chat_id, html.escape(txt), business_connection_id=cid); await asyncio.sleep(delay)
+            except asyncio.CancelledError: pass
+            except Exception: pass
+            finally: bg_tasks.pop(key, None)
         bg_tasks[key] = asyncio.create_task(spam_loop())
-
     elif cmd == ".stop":
         t = bg_tasks.pop((cid, chat_id, "spam"), None)
-        if t:
-            t.cancel()
-            await edit("⛔️ Спам остановлен")
-        else:
-            await edit("Нет активного спама.")
-
+        if t: t.cancel(); await edit("⛔️ Спам остановлен")
+        else: await edit("Нет активного спама.")
     elif cmd == ".del":
-        try:
-            n = max(1, min(100, int(arg))) if arg else 1
-        except ValueError:
-            n = 1
-
-        rows = await fetchall(
-            """SELECT message_id FROM messages
-               WHERE connection_id=$1 AND chat_id=$2 AND from_owner=1 AND message_id<>$3
-               ORDER BY message_id DESC LIMIT $4""",
-            cid,
-            chat_id,
-            message.message_id,
-            n,
-        )
+        try: n = max(1, min(100, int(arg))) if arg else 1
+        except ValueError: n = 1
+        rows = await fetchall("SELECT message_id FROM messages WHERE connection_id=$1 AND chat_id=$2 AND from_owner=1 AND message_id<>$3 ORDER BY message_id DESC LIMIT $4", cid, chat_id, message.message_id, n)
         ids = [r["message_id"] for r in rows] + [message.message_id]
         try:
             await bot.delete_business_messages(business_connection_id=cid, message_ids=ids)
-            await execute(
-                "DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])",
-                chat_id,
-                ids,
-            )
-        except Exception as e:
-            await edit(f"⚠️ {e}")
-
-    else:
-        await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
-
+            await execute("DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])", chat_id, ids)
+        except Exception as e: await edit(f"⚠️ {e}")
+    else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
 # ==================== АНТИ-ИЗМЕНЕНИЕ ====================
 @dp.edited_business_message()
 async def on_edited(event: types.Message):
-    cid = event.business_connection_id
-    owner_id, owner_chat_id = await owner_of(cid)
-
-    if event.from_user and event.from_user.id == owner_id:
-        return
-    if not await sub_ok(owner_id):
-        return
-
-    row = await fetchrow(
-        "SELECT text FROM messages WHERE message_id=$1 AND chat_id=$2",
-        event.message_id,
-        event.chat.id,
-    )
-    if not row:
-        return
-
-    old_text = row["text"]
-    new_text = event.text or event.caption or "(медиа без текста)"
-
-    if old_text == new_text:
-        return
-
-    safe_old = html.escape(old_text) if old_text else "(текст отсутствовал)"
-    safe_new = html.escape(new_text)
-
+    cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
+    if event.from_user and event.from_user.id == owner_id: return
+    if not await sub_ok(owner_id): return
+    row = await fetchrow("SELECT text FROM messages WHERE message_id=$1 AND chat_id=$2", event.message_id, event.chat.id)
+    if not row: return
+    old_text = row["text"]; new_text = event.text or event.caption or "(медиа без текста)"
+    if old_text == new_text: return
+    safe_old = html.escape(old_text) if old_text else "(текст отсутствовал)"; safe_new = html.escape(new_text)
     if event.from_user:
-        if event.from_user.username:
-            sender = f"@{html.escape(event.from_user.username)} ({html.escape(event.from_user.first_name or '')})"
-        else:
-            sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
-    else:
-        sender = "Неизвестный пользователь"
-
-    try:
-        await bot.send_message(
-            owner_chat_id,
-            f"✏️ <b>Сообщение изменено</b>\n\n"
-            f"👤 {sender}\n\n"
-            f"<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n"
-            f"<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>",
-        )
-    except Exception as e:
-        log.warning("edit notify: %s", e)
-
-    await execute(
-        "UPDATE messages SET text=$1 WHERE message_id=$2 AND chat_id=$3",
-        new_text,
-        event.message_id,
-        event.chat.id,
-    )
-
+        if event.from_user.username: sender = f"@{html.escape(event.from_user.username)} ({html.escape(event.from_user.first_name or '')})"
+        else: sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
+    else: sender = "Неизвестный пользователь"
+    try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>")
+    except Exception as e: log.warning("edit notify: %s", e)
+    await execute("UPDATE messages SET text=$1 WHERE message_id=$2 AND chat_id=$3", new_text, event.message_id, event.chat.id)
 
 # ==================== АНТИ-УДАЛЕНИЕ ====================
 @dp.deleted_business_messages()
 async def on_deleted(event: BusinessMessagesDeleted):
-    cid = event.business_connection_id
-    owner_id, owner_chat_id = await owner_of(cid)
-
-    if not await sub_ok(owner_id):
-        return
-
+    cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
+    if not await sub_ok(owner_id): return
     for msg_id in event.message_ids:
-        row = await fetchrow(
-            """SELECT text, media_type, media_file_id, user_id, username, from_owner
-               FROM messages WHERE message_id=$1 AND chat_id=$2""",
-            msg_id,
-            event.chat.id,
-        )
-        if not row or row["from_owner"]:
-            continue
-
+        row = await fetchrow("SELECT text, media_type, media_file_id, user_id, username, from_owner FROM messages WHERE message_id=$1 AND chat_id=$2", msg_id, event.chat.id)
+        if not row or row["from_owner"]: continue
         sender = f"@{html.escape(row['username'])}" if row["username"] else f"ID: <code>{row['user_id']}</code>"
         header = f"🗑 <b>Сообщение удалено</b>\n👤 {sender}\n"
-        safe_text = html.escape(row["text"]) if row["text"] else ""
-        media_type = row["media_type"]
-        media_file_id = row["media_file_id"]
-
+        safe_text = html.escape(row["text"]) if row["text"] else ""; media_type = row["media_type"]; media_file_id = row["media_file_id"]
         try:
             if not media_type:
-                if safe_text:
-                    await bot.send_message(owner_chat_id, header + f"\n<blockquote>{safe_text[:3500]}</blockquote>")
-                else:
-                    await bot.send_message(owner_chat_id, header + "\n<i>Сообщение было без текста.</i>")
+                if safe_text: await bot.send_message(owner_chat_id, header + f"\n<blockquote>{safe_text[:3500]}</blockquote>")
+                else: await bot.send_message(owner_chat_id, header + "\n<i>Сообщение было без текста.</i>")
             else:
                 caption = header
-                if safe_text:
-                    caption += f"\n<blockquote>{safe_text[:750]}</blockquote>"
-
-                if media_type == "photo":
-                    await bot.send_photo(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "video":
-                    await bot.send_video(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "document":
-                    await bot.send_document(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "voice":
-                    await bot.send_voice(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "audio":
-                    await bot.send_audio(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "video_note":
-                    await bot.send_message(owner_chat_id, header + "\n⭕️ Удалённый видеокружок:")
-                    await bot.send_video_note(owner_chat_id, media_file_id)
-                elif media_type == "sticker":
-                    await bot.send_message(owner_chat_id, header + "\n🖼 Удалённый стикер:")
-                    await bot.send_sticker(owner_chat_id, media_file_id)
-                else:
-                    await bot.send_message(owner_chat_id, header + "\n<i>Удалён неизвестный тип медиа.</i>")
-        except Exception as e:
-            log.warning("delete notify: %s", e)
-
+                if safe_text: caption += f"\n<blockquote>{safe_text[:750]}</blockquote>"
+                if media_type == "photo": await bot.send_photo(owner_chat_id, media_file_id, caption=caption)
+                elif media_type == "video": await bot.send_video(owner_chat_id, media_file_id, caption=caption)
+                elif media_type == "document": await bot.send_document(owner_chat_id, media_file_id, caption=caption)
+                elif media_type == "voice": await bot.send_voice(owner_chat_id, media_file_id, caption=caption)
+                elif media_type == "audio": await bot.send_audio(owner_chat_id, media_file_id, caption=caption)
+                elif media_type == "video_note": await bot.send_message(owner_chat_id, header + "\n⭕️ Удалённый видеокружок:"); await bot.send_video_note(owner_chat_id, media_file_id)
+                elif media_type == "sticker": await bot.send_message(owner_chat_id, header + "\n🖼 Удалённый стикер:"); await bot.send_sticker(owner_chat_id, media_file_id)
+                else: await bot.send_message(owner_chat_id, header + "\n<i>Удалён неизвестный тип медиа.</i>")
+        except Exception as e: log.warning("delete notify: %s", e)
         await execute("DELETE FROM messages WHERE message_id=$1 AND chat_id=$2", msg_id, event.chat.id)
-
 
 # ==================== ФОН ====================
 async def daily_sub_decrement():
     while True:
         try:
-            today = time.strftime("%Y-%m-%d", time.gmtime())
-            last = await get_set("_sys", 0, "last_decrement", "")
-
+            today = time.strftime("%Y-%m-%d", time.gmtime()); last = await get_set("_sys", 0, "last_decrement", "")
             if last != today:
                 if last:
                     expiring_rows = await fetchall("SELECT user_id FROM users WHERE sub_days=1")
                     await execute("UPDATE users SET sub_days=sub_days-1 WHERE sub_days > 0")
-
                     for row in expiring_rows:
-                        try:
-                            await bot.send_message(
-                                row["user_id"],
-                                "⏳ <b>Подписка Vox закончилась</b>\n\n"
-                                "Чтобы продолжить пользоваться Business-командами и анти-удалением, продли доступ: /buy",
-                            )
-                        except Exception:
-                            pass
+                        try: await bot.send_message(row["user_id"], "⏳ <b>Подписка Vox закончилась</b>\n\nЧтобы продолжить пользоваться Business-командами и анти-удалением, продли доступ: /buy")
+                        except Exception: pass
                         await asyncio.sleep(0.05)
-
                 await set_set("_sys", 0, "last_decrement", today)
-
-        except Exception as e:
-            log.warning("subscription decrement: %s", e)
-
+        except Exception as e: log.warning("subscription decrement: %s", e)
         await asyncio.sleep(3600)
-
 
 async def cleanup_old_messages():
     while True:
-        try:
-            await execute("DELETE FROM messages WHERE date < $1", int(time.time()) - 30 * 86400)
-        except Exception as e:
-            log.warning("messages cleanup: %s", e)
+        try: await execute("DELETE FROM messages WHERE date < $1", int(time.time()) - 30 * 86400)
+        except Exception as e: log.warning("messages cleanup: %s", e)
         await asyncio.sleep(6 * 3600)
-
 
 async def cleanup_old_games():
     while True:
         try:
-            rows = await fetchall("SELECT key, value FROM settings WHERE connection_id='_games'")
-            now = int(time.time())
+            rows = await fetchall("SELECT key, value FROM settings WHERE connection_id='_games'"); now = int(time.time())
             for row in rows:
                 try:
-                    data = json.loads(row["value"])
-                    created = int(data.get("created", now))
-                    if created < now - 86400:
-                        await execute(
-                            "DELETE FROM settings WHERE connection_id='_games' AND chat_id=0 AND key=$1",
-                            row["key"],
-                        )
-                except Exception:
-                    continue
-        except Exception as e:
-            log.warning("games cleanup: %s", e)
-
+                    data = json.loads(row["value"]); created = int(data.get("created", now))
+                    if created < now - 86400: await execute("DELETE FROM settings WHERE connection_id='_games' AND chat_id=0 AND key=$1", row["key"])
+                except Exception: continue
+        except Exception as e: log.warning("games cleanup: %s", e)
         await asyncio.sleep(6 * 3600)
-
 
 # ==================== WEB ДЛЯ RENDER / UPTIMEROBOT ====================
 async def health(request):
-    database_status = "unknown"
-    try:
-        row = await fetchrow("SELECT 1 AS ok")
-        database_status = "ok" if row and row["ok"] == 1 else "error"
-    except Exception:
-        database_status = "error"
-
-    return web.json_response({
-        "status": "ok",
-        "service": "Vox Bot",
-        "database": database_status,
-        "time": int(time.time()),
-    })
-
+    return web.json_response({"status": "ok", "service": "Vox Bot", "time": int(time.time())})
 
 async def start_web():
-    app = web.Application()
-    app.router.add_get("/", health)
-    app.router.add_get("/health", health)
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
-
+    app = web.Application(); app.router.add_get("/", health); app.router.add_get("/health", health)
+    runner = web.AppRunner(app); await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT); await site.start()
     log.info("Web server on port %s", PORT)
-
 
 # ==================== START ====================
 async def main():
-    if not BOT_TOKEN:
-        raise RuntimeError("Нет BOT_TOKEN")
-    if not DATABASE_URL:
-        raise RuntimeError("Нет DATABASE_URL")
-
-    await db_init()
-    await set_commands()
-
-    asyncio.create_task(daily_sub_decrement())
-    asyncio.create_task(cleanup_old_messages())
-    asyncio.create_task(cleanup_old_games())
-
-    await start_web()
-    await bot.delete_webhook(drop_pending_updates=True)
-
-    log.info("Vox запущен на Render. Banner, trial, профиль, админка, AI-анимация и игры на двоих активны.")
-
-    try:
-        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    if not BOT_TOKEN: raise RuntimeError("Нет BOT_TOKEN")
+    if not DATABASE_URL: raise RuntimeError("Нет DATABASE_URL")
+    await db_init(); await set_commands()
+    asyncio.create_task(daily_sub_decrement()); asyncio.create_task(cleanup_old_messages()); asyncio.create_task(cleanup_old_games())
+    await start_web(); await bot.delete_webhook(drop_pending_updates=True)
+    log.info("Vox запущен. Все системы активны.")
+    try: await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
-        if pool:
-            await pool.close()
+        if pool: await pool.close()
         await bot.session.close()
-
 
 if __name__ == "__main__":
     asyncio.run(main())
