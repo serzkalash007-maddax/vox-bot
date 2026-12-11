@@ -1,7 +1,7 @@
 # ============================================================
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
-# Trial 24h, баланс Stars за рефералов, тарифы 1д/1н/1м
+# Trial 24h, баланс Stars, бонус 4⭐, статистика чата
 # ============================================================
 
 import asyncio
@@ -69,7 +69,7 @@ DEEPSEEK_MODEL = "deepseek-chat"
 TMP_DIR = "/tmp/vox"
 os.makedirs(TMP_DIR, exist_ok=True)
 
-# --- ОБНОВЛЕННЫЕ ТАРИФЫ ---
+# --- ТАРИФЫ ---
 PLANS = {
     "1d":   ("1 день",    1,      10),
     "1w":   ("1 неделя",  7,      45),
@@ -78,7 +78,6 @@ PLANS = {
     "6m":   ("6 месяцев", 180,    549),
     "life": ("Навсегда",  36500,  999),
 }
-# --------------------------
 
 print(f"[CHECK] BOT_TOKEN длина={len(BOT_TOKEN)}, двоеточие={':' in BOT_TOKEN}")
 print(f"[CHECK] DATABASE_URL есть={bool(DATABASE_URL)}, начало={DATABASE_URL[:15]!r}")
@@ -104,7 +103,8 @@ CREATE TABLE IF NOT EXISTS users (
     referrer_id BIGINT,
     joined BIGINT DEFAULT 0,
     banned INTEGER DEFAULT 0,
-    stars_balance INTEGER DEFAULT 0
+    stars_balance INTEGER DEFAULT 0,
+    last_bonus BIGINT DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS connections (
     connection_id TEXT PRIMARY KEY,
@@ -179,7 +179,8 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS joined BIGINT DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name TEXT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0", # МИГРАЦИЯ
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0", # ДЛЯ БОНУСА
         ]
         for m in migrations:
             try:
@@ -216,8 +217,8 @@ async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -
         return False
 
     await execute(
-        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance)
-           VALUES ($1,$2,$3,$4,$5,$6,0,0)
+        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance, last_bonus)
+           VALUES ($1,$2,$3,$4,$5,$6,0,0,0)
            ON CONFLICT (user_id) DO NOTHING""",
         uid, user.username if user else None, user.first_name if user else None, TRIAL_DAYS, referrer_id, int(time.time()),
     )
@@ -272,6 +273,17 @@ async def toggle_set(cid, chat_id, key) -> bool:
 
 async def is_muted(cid, chat_id, uid) -> bool:
     return await fetchrow("SELECT 1 FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3", cid, chat_id, uid) is not None
+
+async def claim_daily_bonus(uid):
+    user = await get_user(uid)
+    if not user:
+        return None, 0
+    now = int(time.time())
+    last = user["last_bonus"] or 0
+    if now - last < 86400:
+        return False, 0
+    await execute("UPDATE users SET stars_balance = stars_balance + 4, last_bonus = $1 WHERE user_id = $2", now, uid)
+    return True, 4
 
 # ==================== HTTP / AI / FFMPEG ====================
 async def http_json(url, method="GET", **kw):
@@ -336,6 +348,7 @@ def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
+        [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
         [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"), InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
         [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"), InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
         [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"), InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
@@ -383,6 +396,7 @@ CMD_PAGES = {
         "<code>.help</code> — список команд\n"
         "<code>.ping</code> — проверка связи\n"
         "<code>.online</code> — вечный онлайн\n"
+        "<code>.stats</code> — статистика чата\n"
         "<code>.info</code> — инфо о пользователе\n"
         "<code>.who</code> — WHOIS\n"
         "<code>.calc 2+2</code> — калькулятор\n"
@@ -464,6 +478,7 @@ async def user_profile_text(uid: int, user: types.User = None):
     joined = row["joined"] if row else int(time.time())
     ref_count = (await fetchrow("SELECT COUNT(*) c FROM users WHERE referrer_id=$1", uid))["c"]
     balance = row["stars_balance"] if row else 0
+    last_bonus = row["last_bonus"] if row else 0
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", uid)
 
     connected = "✅ подключён" if conn and conn["enabled"] == 1 else "❌ не подключён"
@@ -481,6 +496,7 @@ async def user_profile_text(uid: int, user: types.User = None):
 
     trial_note = "\n🎁 Сейчас у тебя пробный доступ на 24 часа." if (days == 1 and uid != ADMIN_ID) else ""
     uname = user.username if user and user.username else (row["username"] if row and row["username"] else "—")
+    can_claim = "✅ Доступен" if (int(time.time()) - (last_bonus or 0)) >= 86400 else "⏳ Ждать 24ч"
 
     return (
         f"👤 <b>Профиль Vox</b>\n\n"
@@ -492,6 +508,7 @@ async def user_profile_text(uid: int, user: types.User = None):
         f"🔌 Business: <b>{connected}</b>\n"
         f"🤝 Приглашено: <b>{ref_count}</b>\n"
         f"⭐ Реферальный баланс: <b>{balance} ⭐</b>\n"
+        f"🎁 Бонус: <b>{can_claim}</b>\n"
         f"📅 В боте с: <code>{time.strftime('%d.%m.%Y', time.gmtime(joined))}</code>\n\n"
         f"После пробного периода команды работают только по подписке."
     )
@@ -596,6 +613,16 @@ async def cb_menu(cb: CallbackQuery):
     await add_user(cb.from_user)
 
     if act == "root": await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
+    elif act == "bonus":
+        success, amount = await claim_daily_bonus(uid)
+        if success:
+            await cb.message.edit_text(
+                f"🎁 <b>Бонус получен!</b>\n\nТебе начислено <b>{amount} ⭐</b> на баланс.\nВозвращайся через 24 часа за новым бонусом!",
+                reply_markup=kb_back("m_root")
+            )
+            await cb.answer(f"+{amount} ⭐")
+        else:
+            await cb.answer("❌ Бонус уже получен сегодня. Приходи завтра!", show_alert=True)
     elif act == "connect":
         await cb.message.edit_text(
             f"⚡ <b>Как подключить Vox</b>\n\n"
@@ -609,7 +636,7 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
         await cb.message.edit_text(
-            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры на двоих\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
+            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры на двоих\n📊 Статистика\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
             reply_markup=kb_back()
         )
     elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
@@ -948,6 +975,17 @@ async def apply_style(message: types.Message, cid: str):
         try: await bot.edit_message_text(business_connection_id=cid, chat_id=chat_id, message_id=message.message_id, text=esc)
         except Exception: pass
 
+# ==================== СТАТИСТИКА ЧАТА ====================
+async def get_chat_stats(cid, chat_id):
+    row = await fetchrow("SELECT COUNT(*) c FROM messages WHERE connection_id=$1 AND chat_id=$2", cid, chat_id)
+    total_msgs = row["c"] if row else 0
+    owner_row = await fetchrow("SELECT COUNT(*) c FROM messages WHERE connection_id=$1 AND chat_id=$2 AND from_owner=1", cid, chat_id)
+    owner_msgs = owner_row["c"] if owner_row else 0
+    partner_msgs = total_msgs - owner_msgs
+    long_row = await fetchrow("SELECT text FROM messages WHERE connection_id=$1 AND chat_id=$2 AND text IS NOT NULL ORDER BY LENGTH(text) DESC LIMIT 1", cid, chat_id)
+    longest = long_row["text"] if long_row else "—"
+    return {"total": total_msgs, "owner": owner_msgs, "partner": partner_msgs, "longest": longest}
+
 # ==================== ИГРЫ ====================
 def xo_winner(board):
     for a, b, c in [(0,1,2), (3,4,5), (6,7,8), (0,3,6), (1,4,7), (2,5,8), (0,4,8), (2,4,6)]:
@@ -1073,7 +1111,7 @@ async def cb_mines_new(cb: CallbackQuery):
     await cb.answer("Новая игра")
 
 # ==================== BUSINESS COMMANDS ====================
-HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
+HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
 
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
     raw = message.text; parts = raw.split(maxsplit=1); cmd = parts[0].lower(); arg = parts[1].strip() if len(parts) > 1 else ""
@@ -1085,6 +1123,18 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
     if cmd == ".help": await edit(HELP_BUSINESS)
     elif cmd == ".ping":
         t0 = time.monotonic(); await edit("🏓 pong"); await edit(f"🏓 pong — {int((time.monotonic() - t0) * 1000)} мс")
+    elif cmd == ".stats":
+        stats = await get_chat_stats(cid, chat_id)
+        text = (
+            f"📊 <b>Статистика этого чата</b>\n\n"
+            f"💬 Всего сообщений: <b>{stats['total']}</b>\n"
+            f"👤 От тебя: <b>{stats['owner']}</b>\n"
+            f"👥 От собеседника: <b>{stats['partner']}</b>\n\n"
+            f"📝 Самое длинное сообщение:\n"
+            f"<blockquote>{html.escape(stats['longest'][:500])}</blockquote>\n\n"
+            f"🗑 <i>Все удалённые сообщения уже сохранены в чате с ботом!</i>"
+        )
+        await edit(text)
     elif cmd == ".online":
         on = await toggle_set(cid, chat_id, "online"); key = (cid, chat_id, "online"); old = bg_tasks.pop(key, None)
         if old: old.cancel()
