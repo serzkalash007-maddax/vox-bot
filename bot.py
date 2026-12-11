@@ -167,7 +167,7 @@ async def db_init():
     pool = await asyncpg.create_pool(
         DATABASE_URL,
         min_size=1,
-        max_size=5,
+        max_size=20,
         command_timeout=30,
         statement_cache_size=0,
         ssl=ssl_ctx,
