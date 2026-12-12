@@ -1,7 +1,7 @@
 # ============================================================
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
-# Всё включено: анти-удаление, AI, игры, утилиты, бонусы
+# Trial 24h, быстрый доступ, профиль, админка, игры на двоих
 # ============================================================
 
 import asyncio
@@ -71,7 +71,6 @@ DEEPSEEK_MODEL = "deepseek-chat"
 TMP_DIR = "/tmp/vox"
 os.makedirs(TMP_DIR, exist_ok=True)
 
-# --- ТАРИФЫ ---
 PLANS = {
     "1d":   ("1 день",    1,      10),
     "1w":   ("1 неделя",  7,      45),
@@ -156,6 +155,16 @@ CREATE TABLE IF NOT EXISTS tickets (
     status TEXT DEFAULT 'open',
     date BIGINT
 );
+CREATE TABLE IF NOT EXISTS anon_questions (
+    id BIGSERIAL PRIMARY KEY,
+    owner_id BIGINT,
+    chat_id BIGINT,
+    question TEXT,
+    answer TEXT,
+    asked_at BIGINT,
+    answered_at BIGINT,
+    status TEXT DEFAULT 'pending'
+);
 """
 
 async def db_init():
@@ -209,49 +218,37 @@ async def get_user(uid):
 
 async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -> bool:
     uid = uid or (user.id if user else None)
-    if uid is None:
-        return False
-
+    if uid is None: return False
     row = await get_user(uid)
     if row:
         if user:
             await execute("UPDATE users SET username=$1, first_name=$2 WHERE user_id=$3", user.username, user.first_name, uid)
         return False
-
     await execute(
         """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance, last_bonus)
-           VALUES ($1,$2,$3,$4,$5,$6,0,0,0)
-           ON CONFLICT (user_id) DO NOTHING""",
+           VALUES ($1,$2,$3,$4,$5,$6,0,0,0) ON CONFLICT (user_id) DO NOTHING""",
         uid, user.username if user else None, user.first_name if user else None, TRIAL_DAYS, referrer_id, int(time.time()),
     )
-
     if referrer_id and await get_user(referrer_id):
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", referrer_id)
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", uid)
         return True
-
     return False
 
 async def save_connection(bc: BusinessConnection):
     await execute(
-        """INSERT INTO connections (connection_id, owner_id, owner_chat_id, enabled)
-           VALUES ($1,$2,$3,$4)
-           ON CONFLICT (connection_id) DO UPDATE SET
-             owner_id=EXCLUDED.owner_id,
-             owner_chat_id=EXCLUDED.owner_chat_id,
-             enabled=EXCLUDED.enabled""",
+        """INSERT INTO connections (connection_id, owner_id, owner_chat_id, enabled) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (connection_id) DO UPDATE SET owner_id=EXCLUDED.owner_id, owner_chat_id=EXCLUDED.owner_chat_id, enabled=EXCLUDED.enabled""",
         bc.id, bc.user.id, bc.user_chat_id, 1 if getattr(bc, "is_enabled", True) else 0,
     )
 
 async def owner_of(connection_id: str):
     row = await fetchrow("SELECT owner_id, owner_chat_id FROM connections WHERE connection_id=$1", connection_id)
-    if row:
-        return row["owner_id"], row["owner_chat_id"]
+    if row: return row["owner_id"], row["owner_chat_id"]
     return ADMIN_ID, ADMIN_ID
 
 async def sub_ok(owner_id: int) -> bool:
-    if not REQUIRE_SUB or owner_id == ADMIN_ID:
-        return True
+    if not REQUIRE_SUB or owner_id == ADMIN_ID: return True
     row = await get_user(owner_id)
     return bool(row and row["sub_days"] > 0 and row["banned"] == 0)
 
@@ -261,10 +258,8 @@ async def get_set(cid, chat_id, key, default=""):
 
 async def set_set(cid, chat_id, key, value):
     await execute(
-        """INSERT INTO settings (connection_id, chat_id, key, value)
-           VALUES ($1,$2,$3,$4)
-           ON CONFLICT (connection_id, chat_id, key)
-           DO UPDATE SET value=EXCLUDED.value""",
+        """INSERT INTO settings (connection_id, chat_id, key, value) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (connection_id, chat_id, key) DO UPDATE SET value=EXCLUDED.value""",
         cid, chat_id, key, str(value),
     )
 
@@ -278,16 +273,13 @@ async def is_muted(cid, chat_id, uid) -> bool:
 
 async def claim_daily_bonus(uid):
     user = await get_user(uid)
-    if not user:
-        return None, 0
+    if not user: return None, 0
     now = int(time.time())
-    last = user["last_bonus"] or 0
-    if now - last < 86400:
-        return False, 0
+    if now - (user["last_bonus"] or 0) < 86400: return False, 0
     await execute("UPDATE users SET stars_balance = stars_balance + 4, last_bonus = $1 WHERE user_id = $2", now, uid)
     return True, 4
 
-# ==================== HTTP / AI / FFMPEG ====================
+# ==================== HTTP / AI ====================
 async def http_json(url, method="GET", **kw):
     async with aiohttp.ClientSession() as s:
         async with s.request(method, url, timeout=aiohttp.ClientTimeout(total=90), **kw) as r:
@@ -299,13 +291,10 @@ async def http_text(url):
             return await r.text()
 
 async def ai_text(prompt: str, system: str = None) -> str:
-    if not DEEPSEEK_API_KEY:
-        return "⚠️ AI не настроен. Добавь DEEPSEEK_API_KEY в Render Environment."
-
+    if not DEEPSEEK_API_KEY: return "⚠️ AI не настроен."
     headers = {"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"}
     messages = []
-    if system:
-        messages.append({"role": "system", "content": system})
+    if system: messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     body = {"model": DEEPSEEK_MODEL, "messages": messages, "temperature": 0.7, "max_tokens": 800}
     try:
@@ -316,15 +305,14 @@ async def ai_text(prompt: str, system: str = None) -> str:
         return "⚠️ AI сейчас недоступен."
 
 async def translate_text(text: str, lang: str) -> str:
-    return await ai_text(text, system=f"Переведи текст пользователя на язык с кодом '{lang}'. Верни ТОЛЬКО перевод, без кавычек и пояснений.")
+    return await ai_text(text, system=f"Переведи текст на язык с кодом '{lang}'. Верни ТОЛЬКО перевод.")
 
 async def run_ff(args) -> bool:
     try:
         proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         await proc.communicate()
         return proc.returncode == 0
-    except FileNotFoundError:
-        return False
+    except FileNotFoundError: return False
 
 def tmp(name):
     return os.path.join(TMP_DIR, f"{int(time.time()*1000)}_{random.randint(100,999)}_{name}")
@@ -400,6 +388,7 @@ CMD_PAGES = {
         "<code>.ping</code> — проверка связи\n"
         "<code>.online</code> — вечный онлайн\n"
         "<code>.stats</code> — статистика чата\n"
+        "<code>.top</code> — топ чатов\n"
         "<code>.info</code> — инфо о пользователе\n"
         "<code>.who</code> — WHOIS\n"
         "<code>.calc 2+2</code> — калькулятор\n"
@@ -439,6 +428,7 @@ CMD_PAGES = {
     ),
     "media": (
         "<b>🖼 Медиа</b>\n\n"
+        "<code>.img текст</code> — генерация картинок\n"
         "<code>.watermark текст</code> — водяной знак\n"
         "<code>.story</code> — сетка 3×3\n"
         "<code>.circle</code> — кружок\n"
@@ -481,14 +471,14 @@ CMD_PAGES = {
         "<code>.reverse текст</code> — перевернуть текст\n"
         "<code>.count текст</code> — статистика текста\n"
         "<code>.now</code> — время (UTC)\n"
-        "<code>.quote</code> — цитата дня"
+        "<code>.quote</code> — цитата дня\n"
+        "<code>.ask вопрос</code> — анонимный вопрос"
     ),
 }
 
 # ==================== ПРОФИЛЬ / АДМИНКА ====================
 def progress_bar(days, total=30):
-    if days >= 36500:
-        return "♾️ навсегда"
+    if days >= 36500: return "♾️ навсегда"
     filled = max(0, min(10, round((days / total) * 10))) if total else 0
     return "▰" * filled + "▱" * (10 - filled)
 
@@ -497,31 +487,20 @@ async def user_profile_text(uid: int, user: types.User = None):
     if not row and user:
         await add_user(user)
         row = await get_user(uid)
-
     days = row["sub_days"] if row else 0
     joined = row["joined"] if row else int(time.time())
     ref_count = (await fetchrow("SELECT COUNT(*) c FROM users WHERE referrer_id=$1", uid))["c"]
     balance = row["stars_balance"] if row else 0
     last_bonus = row["last_bonus"] if row else 0
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", uid)
-
     connected = "✅ подключён" if conn and conn["enabled"] == 1 else "❌ не подключён"
     sub_status = "✅ активна" if days > 0 or uid == ADMIN_ID else "❌ закончилась"
-
-    if uid == ADMIN_ID:
-        days_text = "админ-доступ"
-        bar = "👑 безлимит"
-    elif days >= 36500:
-        days_text = "навсегда"
-        bar = "♾️ навсегда"
-    else:
-        days_text = f"{days} дн."
-        bar = progress_bar(days, 30)
-
+    if uid == ADMIN_ID: days_text, bar = "админ-доступ", "👑 безлимит"
+    elif days >= 36500: days_text, bar = "навсегда", "♾️ навсегда"
+    else: days_text, bar = f"{days} дн.", progress_bar(days, 30)
     trial_note = "\n🎁 Сейчас у тебя пробный доступ на 24 часа." if (days == 1 and uid != ADMIN_ID) else ""
     uname = user.username if user and user.username else (row["username"] if row and row["username"] else "—")
     can_claim = "✅ Доступен" if (int(time.time()) - (last_bonus or 0)) >= 86400 else "⏳ Ждать 24ч"
-
     return (
         f"👤 <b>Профиль Vox</b>\n\n"
         f"🆔 ID: <code>{uid}</code>\n"
@@ -549,7 +528,6 @@ async def admin_stats_text():
     stars_today = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["s"]
     stars_total = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE COALESCE(refunded,0)=0"))["s"]
     tickets_open = (await fetchrow("SELECT COUNT(*) c FROM tickets WHERE status='open'"))["c"]
-
     return (
         f"🛠 <b>Админ-панель Vox</b>\n\n"
         f"👥 Пользователей: <b>{total}</b>\n"
@@ -577,15 +555,12 @@ async def cmd_start(message: Message):
     if len(args) > 1 and args[1].isdigit():
         ref = int(args[1])
         if ref == message.from_user.id: ref = None
-
     bonus = await add_user(message.from_user, referrer_id=ref)
     hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} день пробного доступа</b>.\n\n" if not existed else ""
-
     if bonus and ref:
         await message.answer("🎉 Ты пришёл по приглашению! Вам обоим +1 день подписки.")
         try: await bot.send_message(ref, "🎉 По твоей ссылке зашёл новый пользователь! +1 день.")
         except Exception: pass
-
     caption = (
         f"👋 <b>Добро пожаловать в Vox</b>\n\n"
         f"Vox — помощник для Telegram Business:\n"
@@ -635,18 +610,13 @@ async def cb_cmds(cb: CallbackQuery):
 async def cb_menu(cb: CallbackQuery):
     act = cb.data[2:]; uid = cb.from_user.id
     await add_user(cb.from_user)
-
     if act == "root": await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
     elif act == "bonus":
         success, amount = await claim_daily_bonus(uid)
         if success:
-            await cb.message.edit_text(
-                f"🎁 <b>Бонус получен!</b>\n\nТебе начислено <b>{amount} ⭐</b> на баланс.\nВозвращайся через 24 часа за новым бонусом!",
-                reply_markup=kb_back("m_root")
-            )
+            await cb.message.edit_text(f"🎁 <b>Бонус получен!</b>\n\nНачислено <b>{amount} ⭐</b> на баланс.", reply_markup=kb_back("m_root"))
             await cb.answer(f"+{amount} ⭐")
-        else:
-            await cb.answer("❌ Бонус уже получен сегодня. Приходи завтра!", show_alert=True)
+        else: await cb.answer("❌ Бонус уже получен сегодня. Приходи завтра!", show_alert=True)
     elif act == "connect":
         await cb.message.edit_text(
             f"⚡ <b>Как подключить Vox</b>\n\n"
@@ -666,7 +636,7 @@ async def cb_menu(cb: CallbackQuery):
             f"🎮 <b>Игры:</b> Крестики-нолики, сапёр, слоты, рулетка, викторина.\n"
             f"📊 <b>Статистика:</b> Показывает данные о вашем чате.\n"
             f"🎨 <b>Оформление:</b> Меняет стиль сообщений, переводит.\n"
-            f"🖼 <b>Медиа:</b> Скачивает видео, делает кружки и QR-коды.\n"
+            f"🖼 <b>Медиа:</b> Скачивает видео, делает кружки, QR-коды и картинки.\n"
             f"🛠 <b>Утилиты:</b> Конвертер валют, генератор паролей, шифрование и др.\n"
             f"💎 <b>Подписка:</b> Оплата через Stars, бонусы и рефералка.\n\n"
             f"🎁 Новым — <b>24 часа пробного доступа</b>.",
@@ -735,9 +705,7 @@ async def cb_buy_plan(cb: CallbackQuery):
     key = cb.data[4:]
     if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
-    user = await get_user(cb.from_user.id)
-    balance = user["stars_balance"] if user else 0
-
+    user = await get_user(cb.from_user.id); balance = user["stars_balance"] if user else 0
     if balance >= price:
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"✅ Списать {price} ⭐ с баланса", callback_data=f"pay_balance_{key}")],
@@ -761,17 +729,10 @@ async def cb_pay_balance(cb: CallbackQuery):
     key = cb.data[12:]
     if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
-    user = await get_user(cb.from_user.id)
-    balance = user["stars_balance"] if user else 0
-
-    if balance < price:
-        return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
-
+    user = await get_user(cb.from_user.id); balance = user["stars_balance"] if user else 0
+    if balance < price: return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
     await execute("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3", price, days, cb.from_user.id)
-    await cb.message.edit_text(
-        f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>",
-        reply_markup=kb_connect()
-    )
+    await cb.message.edit_text(f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>", reply_markup=kb_connect())
     await cb.answer()
 
 @dp.pre_checkout_query()
@@ -785,28 +746,16 @@ async def on_paid(message: Message):
     title, days, price = PLANS[key]
     await add_user(message.from_user)
     await execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", days, message.from_user.id)
-    await execute(
-        """INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded)
-           VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING""",
-        sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()),
-    )
-
+    await execute("INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded) VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING", sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()))
     buyer = await get_user(message.from_user.id)
     if buyer and buyer["referrer_id"]:
-        ref_id = buyer["referrer_id"]
-        bonus_stars = max(1, int(price * 0.1))
+        ref_id = buyer["referrer_id"]; bonus_stars = max(1, int(price * 0.1))
         await execute("UPDATE users SET stars_balance = stars_balance + $1 WHERE user_id = $2", bonus_stars, ref_id)
-        try:
-            await bot.send_message(ref_id, f"🎉 Твой друг купил подписку! Тебе начислено <b>{bonus_stars} ⭐</b>.\nВсего на балансе: <b>{(await get_user(ref_id))['stars_balance']} ⭐</b>")
+        try: await bot.send_message(ref_id, f"🎉 Твой друг купил подписку! Тебе начислено <b>{bonus_stars} ⭐</b>.\nВсего на балансе: <b>{(await get_user(ref_id))['stars_balance']} ⭐</b>")
         except Exception: pass
-
     row = await get_user(message.from_user.id)
-    await message.answer(
-        f"✅ <b>Оплата прошла!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nВсего дней: <b>{row['sub_days']}</b>",
-        reply_markup=kb_connect(),
-    )
-    try:
-        await bot.send_message(ADMIN_ID, f"💰 <b>Новая оплата</b>\n\n⭐ {price} Stars\nТариф: {title}\nUser: <code>{message.from_user.id}</code> @{message.from_user.username}\ncharge_id: <code>{sp.telegram_payment_charge_id}</code>")
+    await message.answer(f"✅ <b>Оплата прошла!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nВсего дней: <b>{row['sub_days']}</b>", reply_markup=kb_connect())
+    try: await bot.send_message(ADMIN_ID, f"💰 <b>Новая оплата</b>\n\n⭐ {price} Stars\nТариф: {title}\nUser: <code>{message.from_user.id}</code> @{message.from_user.username}\ncharge_id: <code>{sp.telegram_payment_charge_id}</code>")
     except Exception: pass
 
 @dp.callback_query(F.data.startswith("pay_stars_"))
@@ -815,11 +764,7 @@ async def cb_pay_stars(cb: CallbackQuery):
     if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
     await cb.answer()
-    await bot.send_invoice(
-        chat_id=cb.from_user.id, title=f"Подписка Vox — {title}", description=f"Доступ на {days} дн.",
-        payload=f"plan:{key}", currency="XTR", prices=[LabeledPrice(label=title, amount=price)],
-        start_parameter="vox-sub",
-    )
+    await bot.send_invoice(chat_id=cb.from_user.id, title=f"Подписка Vox — {title}", description=f"Доступ на {days} дн.", payload=f"plan:{key}", currency="XTR", prices=[LabeledPrice(label=title, amount=price)], start_parameter="vox-sub")
 
 # ==================== ТИКЕТЫ ====================
 awaiting_ticket = set()
@@ -1146,12 +1091,12 @@ async def cb_mines_new(cb: CallbackQuery):
 # ==================== BUSINESS COMMANDS ====================
 HELP_BUSINESS = (
     "📜 <b>Команды Vox</b>\n\n"
-    "<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n"
+    "<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto .top .ask\n"
     "<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll .quote\n"
     "<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n"
     "<b>Игры:</b> .xo .mins .dice .casino .tod .slots .roulette .quiz .rps .flip\n"
     "<b>Голос:</b> .tts .voicefx\n"
-    "<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n"
+    "<b>Медиа:</b> .img .watermark .story .circle .round .qr .tt .inst .yt .music\n"
     "<b>AI:</b> .ai .autoai\n"
     "<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del\n"
     "<b>Утилиты:</b> .tr .random .convert .genpass .uuid .b64 .unb64 .short .color .reverse .count .now"
@@ -1179,6 +1124,29 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             f"🗑 <i>Все удалённые сообщения уже сохранены в чате с ботом!</i>"
         )
         await edit(text)
+    elif cmd == ".top":
+        rows = await fetchall("SELECT chat_id, COUNT(*) as cnt FROM messages WHERE connection_id=$1 AND from_owner=0 GROUP BY chat_id ORDER BY cnt DESC LIMIT 5", cid)
+        if not rows: return await edit("📊 Нет данных.")
+        text = "📊 <b>Топ чатов:</b>\n\n"
+        for i, r in enumerate(rows, 1):
+            text += f"{i}. Чат <code>{r['chat_id']}</code> — <b>{r['cnt']}</b> сообщ.\n"
+        await edit(text)
+    elif cmd == ".ask":
+        if not arg: return await edit("Формат: .ask Вопрос")
+        row = await fetchrow("INSERT INTO anon_questions (owner_id, chat_id, question, asked_at) VALUES ($1,$2,$3,$4) RETURNING id", owner_id, chat_id, arg, int(time.time()))
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✍️ Ответить", callback_data=f"ans_{row['id']}")]])
+        try:
+            await bot.send_message(owner_chat_id, f"🎭 <b>Анонимный вопрос:</b>\n\n<i>{html.escape(arg)}</i>", reply_markup=kb)
+            await edit("✅ Вопрос отправлен анонимно!")
+        except Exception as e: await edit(f"⚠️ Ошибка: {e}")
+    elif cmd == ".img":
+        if not arg: return await edit("Формат: .img кот в космосе")
+        await edit("🎨 Генерирую...")
+        url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(arg)}?width=1024&height=1024&nologo=true"
+        try:
+            await bot.send_photo(chat_id, URLInputFile(url), caption=f"🎨 {html.escape(arg)}", business_connection_id=cid)
+            await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
+        except Exception as e: await edit(f"⚠️ Ошибка: {e}")
     elif cmd == ".online":
         on = await toggle_set(cid, chat_id, "online"); key = (cid, chat_id, "online"); old = bg_tasks.pop(key, None)
         if old: old.cancel()
@@ -1594,6 +1562,22 @@ async def cb_quiz_answer(cb: CallbackQuery):
     else:
         await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n❌ <b>Ошибка!</b>\nТы выбрал: {chosen}\nПравильный ответ: <b>{correct}</b>", reply_markup=None)
         await cb.answer("Неверно 😔", show_alert=True)
+
+# ==================== АНОНИМНЫЙ ОТВЕТ ====================
+@dp.callback_query(F.data.startswith("ans_"))
+async def cb_anon_answer(cb: CallbackQuery):
+    q_id = int(cb.data.split("_")[1])
+    await cb.message.reply(f"✍️ Напиши ответ <b>реплаем</b> на это сообщение, и я перешлю его анониму.", reply_markup=types.ForceReply(selective=True))
+    await cb.answer()
+
+@dp.message(F.reply_to_message, F.text)
+async def handle_anon_reply(message: Message):
+    if not message.reply_to_message.text or "Анонимный вопрос" not in message.reply_to_message.text: return
+    row = await fetchrow("SELECT id FROM anon_questions WHERE status='pending' ORDER BY id DESC LIMIT 1")
+    if not row: return
+    q_id = row["id"]
+    await execute("UPDATE anon_questions SET answer=$1, answered_at=$2, status='answered' WHERE id=$3", message.text, int(time.time()), q_id)
+    await message.reply("✅ Ответ отправлен анониму!")
 
 # ==================== АНТИ-ИЗМЕНЕНИЕ ====================
 @dp.edited_business_message()
