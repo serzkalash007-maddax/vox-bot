@@ -1,7 +1,7 @@
 # ============================================================
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
-# Игры, бонусы, статистика, анти-удаление, оплата
+# Всё включено: анти-удаление, AI, игры, утилиты, бонусы
 # ============================================================
 
 import asyncio
@@ -16,6 +16,8 @@ import ssl
 import string
 import time
 import urllib.parse
+import uuid
+import base64
 
 import aiohttp
 import asyncpg
@@ -380,6 +382,7 @@ def kb_cmds():
         [InlineKeyboardButton(text="🎮 Игры", callback_data="c_games"), InlineKeyboardButton(text="🎙 Голос", callback_data="c_voice")],
         [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"), InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
         [InlineKeyboardButton(text="🤖 AI", callback_data="c_ai"), InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
+        [InlineKeyboardButton(text="🛠 Утилиты", callback_data="c_utils")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
 
@@ -425,7 +428,9 @@ CMD_PAGES = {
         "<code>.tod</code> — правда или действие\n"
         "<code>.slots</code> — слот с джекпотом\n"
         "<code>.roulette</code> — русская рулетка\n"
-        "<code>.quiz</code> — викторина"
+        "<code>.quiz</code> — викторина\n"
+        "<code>.rps</code> — камень/ножницы/бумага\n"
+        "<code>.flip</code> — орёл/решка"
     ),
     "voice": (
         "<b>🎙 Голос</b>\n\n"
@@ -461,6 +466,22 @@ CMD_PAGES = {
         "<code>.spam 10 текст</code> — спам\n"
         "<code>.stop</code> — остановить спам\n"
         "<code>.del 5</code> — удалить свои сообщения"
+    ),
+    "utils": (
+        "<b>🛠 Утилиты</b>\n\n"
+        "<code>.tr en Привет</code> — перевод\n"
+        "<code>.random 1 100</code> — рандом\n"
+        "<code>.convert 100 usd rub</code> — конвертер валют\n"
+        "<code>.genpass 16</code> — генератор паролей\n"
+        "<code>.uuid</code> — уникальный ID\n"
+        "<code>.b64 текст</code> — шифрование Base64\n"
+        "<code>.unb64 код</code> — расшифровка Base64\n"
+        "<code>.short ссылка</code> — сократить ссылку\n"
+        "<code>.color</code> — случайный цвет\n"
+        "<code>.reverse текст</code> — перевернуть текст\n"
+        "<code>.count текст</code> — статистика текста\n"
+        "<code>.now</code> — время (UTC)\n"
+        "<code>.quote</code> — цитата дня"
     ),
 }
 
@@ -639,7 +660,16 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
         await cb.message.edit_text(
-            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры (xo, mins, slots, roulette, quiz)\n📊 Статистика\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
+            f"📖 <b>Что умеет Vox</b>\n\n"
+            f"🕵️ <b>Анти-удаление:</b> Сохраняет удалённые сообщения и показывает изменения.\n"
+            f"🤖 <b>AI:</b> Отвечает на вопросы, генерирует текст и автоответы.\n"
+            f"🎮 <b>Игры:</b> Крестики-нолики, сапёр, слоты, рулетка, викторина.\n"
+            f"📊 <b>Статистика:</b> Показывает данные о вашем чате.\n"
+            f"🎨 <b>Оформление:</b> Меняет стиль сообщений, переводит.\n"
+            f"🖼 <b>Медиа:</b> Скачивает видео, делает кружки и QR-коды.\n"
+            f"🛠 <b>Утилиты:</b> Конвертер валют, генератор паролей, шифрование и др.\n"
+            f"💎 <b>Подписка:</b> Оплата через Stars, бонусы и рефералка.\n\n"
+            f"🎁 Новым — <b>24 часа пробного доступа</b>.",
             reply_markup=kb_back()
         )
     elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
@@ -1114,7 +1144,18 @@ async def cb_mines_new(cb: CallbackQuery):
     await cb.answer("Новая игра")
 
 # ==================== BUSINESS COMMANDS ====================
-HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod .slots .roulette .quiz\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
+HELP_BUSINESS = (
+    "📜 <b>Команды Vox</b>\n\n"
+    "<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n"
+    "<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll .quote\n"
+    "<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n"
+    "<b>Игры:</b> .xo .mins .dice .casino .tod .slots .roulette .quiz .rps .flip\n"
+    "<b>Голос:</b> .tts .voicefx\n"
+    "<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n"
+    "<b>AI:</b> .ai .autoai\n"
+    "<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del\n"
+    "<b>Утилиты:</b> .tr .random .convert .genpass .uuid .b64 .unb64 .short .color .reverse .count .now"
+)
 
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
     raw = message.text; parts = raw.split(maxsplit=1); cmd = parts[0].lower(); arg = parts[1].strip() if len(parts) > 1 else ""
@@ -1216,44 +1257,31 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         if arg.lower() in ("off", "выкл", ""): await set_set(cid, chat_id, "language", ""); await edit("🌐 Автоперевод выключен")
         else: await set_set(cid, chat_id, "language", arg.lower()[:5]); await edit(f"🌐 Автоперевод: <b>{html.escape(arg.lower())}</b>")
     
-    # ==================== НОВЫЕ ИГРЫ ====================
+    # ==================== ИГРЫ ====================
     elif cmd == ".slots":
         try:
             msg = await bot.send_dice(chat_id, emoji=DiceEmoji.SLOT_MACHINE, business_connection_id=cid)
             await asyncio.sleep(2.5)
-            if msg.dice.value == 64:
-                await message.reply("🎰 <b>ДЖЕКПОТ!</b> 🎉\nТы сорвал куш! Три семерки!")
-            elif msg.dice.value in [1, 22, 43]:
-                await message.reply("🎰 <b>Неплохо!</b>\nВыпала выигрышная комбинация!")
-            else:
-                await message.reply("🎰 <b>Не повезло...</b>\nПопробуй еще раз!")
+            if msg.dice.value == 64: await message.reply("🎰 <b>ДЖЕКПОТ!</b> 🎉\nТы сорвал куш! Три семерки!")
+            elif msg.dice.value in [1, 22, 43]: await message.reply("🎰 <b>Неплохо!</b>\nВыпала выигрышная комбинация!")
+            else: await message.reply("🎰 <b>Не повезло...</b>\nПопробуй еще раз!")
         except Exception as e: await edit(f"⚠️ Ошибка анимации: {e}")
-        
     elif cmd == ".roulette":
         try:
             msg = await bot.send_dice(chat_id, emoji=DiceEmoji.DICE, business_connection_id=cid)
             await asyncio.sleep(2.5)
-            if msg.dice.value == 6:
-                await message.reply("💥 <b>БАМ!</b>\nТы проиграл. Русская рулетка не прощает ошибок...")
-            else:
-                await message.reply(f"🍀 <b>Ты выжил!</b>\nВыпало {msg.dice.value}. В следующий раз может не повезти.")
+            if msg.dice.value == 6: await message.reply("💥 <b>БАМ!</b>\nТы проиграл. Русская рулетка не прощает ошибок...")
+            else: await message.reply(f"🍀 <b>Ты выжил!</b>\nВыпало {msg.dice.value}. В следующий раз может не повезти.")
         except Exception as e: await edit(f"⚠️ Ошибка анимации: {e}")
-        
     elif cmd == ".quiz":
         quiz_data = {
             "q1": {"question": "Сколько будет 2 + 2 * 2?", "options": ["4", "6", "8", "10"], "correct": "6"},
             "q2": {"question": "Какая планета самая большая?", "options": ["Марс", "Юпитер", "Сатурн", "Земля"], "correct": "Юпитер"},
             "q3": {"question": "Кто написал 'Войну и мир'?", "options": ["Пушкин", "Толстой", "Достоевский", "Чехов"], "correct": "Толстой"}
         }
-        q_key = random.choice(list(quiz_data.keys()))
-        q = quiz_data[q_key]
-        kb_rows = []
-        for opt in q["options"]:
-            kb_rows.append([InlineKeyboardButton(text=opt, callback_data=f"quiz_{q_key}_{opt}")])
-        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
-        await edit(f"🧠 <b>Викторина</b>\n\n❓ {q['question']}\n\nВыбери правильный ответ:", reply_markup=kb)
-        
-    # ==================== СТАРЫЕ ИГРЫ И ФУНКЦИИ ====================
+        q_key = random.choice(list(quiz_data.keys())); q = quiz_data[q_key]
+        kb_rows = [[InlineKeyboardButton(text=opt, callback_data=f"quiz_{q_key}_{opt}")] for opt in q["options"]]
+        await edit(f"🧠 <b>Викторина</b>\n\n❓ {q['question']}\n\nВыбери правильный ответ:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
     elif cmd == ".xo":
         game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]; board = [" "] * 9
         data = {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "owner_id": owner_id, "board": board, "turn": "X"}
@@ -1468,24 +1496,98 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             await bot.delete_business_messages(business_connection_id=cid, message_ids=ids)
             await execute("DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])", chat_id, ids)
         except Exception as e: await edit(f"⚠️ {e}")
+    
+    # ==================== НОВЫЕ УТИЛИТЫ ====================
+    elif cmd == ".tr":
+        if not arg: return await edit("Формат: .tr [язык] текст (например: .tr en Привет)")
+        parts_tr = arg.split(maxsplit=1)
+        if len(parts_tr) < 2: return await edit("Укажи язык и текст: .tr en Привет")
+        lang, txt = parts_tr[0], parts_tr[1]
+        await edit("🌐 Перевожу...")
+        res = await translate_text(txt, lang)
+        await edit(f"🌐 <b>Перевод ({lang}):</b>\n\n{html.escape(res)}")
+    elif cmd == ".random":
+        try:
+            parts_r = arg.split()
+            if len(parts_r) == 2: n1, n2 = int(parts_r[0]), int(parts_r[1])
+            else: n1, n2 = 1, 100
+            res = random.randint(n1, n2)
+            await edit(f"🎲 Случайное число от {n1} до {n2}: <b>{res}</b>")
+        except Exception: await edit("Формат: .random [от] [до] (например: .random 1 100)")
+    elif cmd == ".convert":
+        parts_c = arg.split()
+        if len(parts_c) < 3: return await edit("Формат: .convert 100 usd rub")
+        try:
+            amount = float(parts_c[0].replace(",", "."))
+            from_c = parts_c[1].lower(); to_c = parts_c[2].lower()
+            url = f"https://api.exchangerate-api.com/v4/latest/{from_c.upper()}"
+            data = await http_json(url)
+            rate = data["rates"].get(to_c.upper())
+            if not rate: raise Exception("Валюта не найдена")
+            res = round(amount * rate, 2)
+            await edit(f"💱 <b>{amount} {from_c.upper()}</b> = <b>{res} {to_c.upper()}</b>")
+        except Exception: await edit("💱 Не удалось конвертировать. Проверь коды валют (usd, eur, rub, kzt и т.д.)")
+    elif cmd == ".genpass":
+        length = 16
+        if arg.isdigit(): length = max(6, min(64, int(arg)))
+        pwd = "".join(secrets.choice(string.ascii_letters + string.digits + "!@#$%^&*()_+-=") for _ in range(length))
+        await edit(f"🔐 <b>Твой пароль:</b>\n<code>{pwd}</code>\n\n<i>Скопируй и сохрани в надежном месте.</i>")
+    elif cmd == ".uuid":
+        await edit(f"🆔 <b>Твой UUID:</b>\n<code>{uuid.uuid4()}</code>")
+    elif cmd in (".b64", ".unb64"):
+        if not arg: return await edit(f"Формат: {cmd} текст")
+        try:
+            if cmd == ".b64":
+                res = base64.b64encode(arg.encode()).decode()
+                await edit(f"🔒 <b>Зашифровано (Base64):</b>\n<code>{res}</code>")
+            else:
+                res = base64.b64decode(arg.encode()).decode()
+                await edit(f"🔓 <b>Расшифровано:</b>\n<code>{html.escape(res)}</code>")
+        except Exception: await edit("❌ Ошибка шифрования/дешифрования")
+    elif cmd == ".short":
+        if not arg.startswith("http"): return await edit("Формат: .short https://...")
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(f"https://is.gd/create.php?format=simple&url={urllib.parse.quote(arg)}") as r:
+                    short = await r.text()
+            await edit(f"🔗 <b>Короткая ссылка:</b>\n<code>{short}</code>")
+        except Exception: await edit("❌ Не удалось сократить ссылку")
+    elif cmd == ".quote":
+        quotes = ["Ты сильнее, чем думаешь.", "Каждый день — новый шанс.", "Не сдавайся. Начало всегда самое трудное.", "Твоя жизнь — твои правила.", "Лучшее время начать — сейчас.", "Ошибки — это уроки, а не приговор.", "Ты способен на большее, чем кажется.", "Улыбнись. Всё идёт своим чередом.", "Секрет успеха — начать.", "Сегодня ты на шаг ближе к цели."]
+        await edit(f"💬 <b>Цитата дня:</b>\n\n<i>{random.choice(quotes)}</i>")
+    elif cmd == ".flip":
+        await edit(f"<b>{random.choice(['🪙 Орёл', '🪙 Решка'])}</b>")
+    elif cmd == ".rps":
+        if arg.lower() not in ("камень", "ножницы", "бумага"): return await edit("Формат: .rps камень (или ножницы, бумага)")
+        user_choice = arg.lower(); bot_choice = random.choice(["камень", "ножницы", "бумага"])
+        emojis = {"камень": "🪨", "ножницы": "✂️", "бумага": "📄"}
+        if user_choice == bot_choice: res = "🤝 Ничья!"
+        elif (user_choice == "камень" and bot_choice == "ножницы") or (user_choice == "ножницы" and bot_choice == "бумага") or (user_choice == "бумага" and bot_choice == "камень"): res = "🏆 Ты победил!"
+        else: res = "💥 Ты проиграл!"
+        await edit(f"{emojis[user_choice]} vs {emojis[bot_choice]}\n\n<b>{res}</b>")
+    elif cmd == ".color":
+        color = f"#{random.randint(0, 0xFFFFFF):06x}"
+        await edit(f"🎨 <b>Случайный цвет:</b> <code>{color.upper()}</code>\n\n<a href='https://singlecolorimage.com/get/{color[1:]}/100x100'>Посмотреть цвет</a>")
+    elif cmd == ".reverse":
+        if not arg: return await edit("Формат: .reverse текст")
+        await edit(f"🔄 <b>Перевернутый текст:</b>\n<code>{arg[::-1]}</code>")
+    elif cmd == ".count":
+        if not arg: return await edit("Формат: .count текст")
+        chars = len(arg); words = len(arg.split())
+        await edit(f"📊 <b>Статистика текста:</b>\n\nСимволов: <b>{chars}</b>\nСлов: <b>{words}</b>")
+    elif cmd == ".now":
+        now = time.strftime("%H:%M:%S", time.gmtime()); date = time.strftime("%d.%m.%Y", time.gmtime())
+        await edit(f"🕒 <b>Сейчас (UTC):</b>\n{date} | {now}")
+    
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
 # ==================== ОБРАБОТЧИК ВИКТОРИНЫ ====================
 @dp.callback_query(F.data.startswith("quiz_"))
 async def cb_quiz_answer(cb: CallbackQuery):
-    parts = cb.data.split("_", 2)
-    q_key = parts[1]
-    chosen = parts[2]
-    
-    quiz_data = {
-        "q1": {"correct": "6", "question": "Сколько будет 2 + 2 * 2?"},
-        "q2": {"correct": "Юпитер", "question": "Какая планета самая большая?"},
-        "q3": {"correct": "Толстой", "question": "Кто написал 'Войну и мир'?"}
-    }
-    
+    parts = cb.data.split("_", 2); q_key = parts[1]; chosen = parts[2]
+    quiz_data = {"q1": {"correct": "6", "question": "Сколько будет 2 + 2 * 2?"}, "q2": {"correct": "Юпитер", "question": "Какая планета самая большая?"}, "q3": {"correct": "Толстой", "question": "Кто написал 'Войну и мир'?"}}
     if q_key not in quiz_data: return await cb.answer("Вопрос устарел", show_alert=True)
     correct = quiz_data[q_key]["correct"]
-    
     if chosen == correct:
         await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n✅ <b>Правильно!</b> Ответ: {correct}\n\n🎉 Молодец!", reply_markup=None)
         await cb.answer("Верно! 🎉")
