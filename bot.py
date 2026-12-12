@@ -1,7 +1,7 @@
 # ============================================================
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
-# Trial 24h, баланс Stars, бонус 4⭐, статистика чата
+# Игры, бонусы, статистика, анти-удаление, оплата
 # ============================================================
 
 import asyncio
@@ -180,7 +180,7 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name TEXT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0", # ДЛЯ БОНУСА
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0",
         ]
         for m in migrations:
             try:
@@ -422,7 +422,10 @@ CMD_PAGES = {
         "<code>.mins</code> — сапёр по очереди\n"
         "<code>.dice</code> — кубик\n"
         "<code>.casino</code> — слот-машина\n"
-        "<code>.tod</code> — правда или действие"
+        "<code>.tod</code> — правда или действие\n"
+        "<code>.slots</code> — слот с джекпотом\n"
+        "<code>.roulette</code> — русская рулетка\n"
+        "<code>.quiz</code> — викторина"
     ),
     "voice": (
         "<b>🎙 Голос</b>\n\n"
@@ -636,7 +639,7 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
         await cb.message.edit_text(
-            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры на двоих\n📊 Статистика\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
+            f"📖 <b>Что умеет Vox</b>\n\n🗑 Анти-удаление\n✏️ Анти-изменение\n🤖 AI (<code>.ai</code>, <code>.autoai</code>)\n🎨 Стиль\n🎮 Игры (xo, mins, slots, roulette, quiz)\n📊 Статистика\n💎 Подписка через Stars\n\n🎁 Новым — <b>24 часа пробного доступа</b>.",
             reply_markup=kb_back()
         )
     elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
@@ -1111,7 +1114,7 @@ async def cb_mines_new(cb: CallbackQuery):
     await cb.answer("Новая игра")
 
 # ==================== BUSINESS COMMANDS ====================
-HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
+HELP_BUSINESS = "📜 <b>Команды Vox</b>\n\n<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto\n<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll\n<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n<b>Игры:</b> .xo .mins .dice .casino .tod .slots .roulette .quiz\n<b>Голос:</b> .tts .voicefx\n<b>Медиа:</b> .watermark .story .circle .round .qr .tt .inst .yt .music\n<b>AI:</b> .ai .autoai\n<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del"
 
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
     raw = message.text; parts = raw.split(maxsplit=1); cmd = parts[0].lower(); arg = parts[1].strip() if len(parts) > 1 else ""
@@ -1212,6 +1215,45 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
     elif cmd == ".language":
         if arg.lower() in ("off", "выкл", ""): await set_set(cid, chat_id, "language", ""); await edit("🌐 Автоперевод выключен")
         else: await set_set(cid, chat_id, "language", arg.lower()[:5]); await edit(f"🌐 Автоперевод: <b>{html.escape(arg.lower())}</b>")
+    
+    # ==================== НОВЫЕ ИГРЫ ====================
+    elif cmd == ".slots":
+        try:
+            msg = await bot.send_dice(chat_id, emoji=DiceEmoji.SLOT_MACHINE, business_connection_id=cid)
+            await asyncio.sleep(2.5)
+            if msg.dice.value == 64:
+                await message.reply("🎰 <b>ДЖЕКПОТ!</b> 🎉\nТы сорвал куш! Три семерки!")
+            elif msg.dice.value in [1, 22, 43]:
+                await message.reply("🎰 <b>Неплохо!</b>\nВыпала выигрышная комбинация!")
+            else:
+                await message.reply("🎰 <b>Не повезло...</b>\nПопробуй еще раз!")
+        except Exception as e: await edit(f"⚠️ Ошибка анимации: {e}")
+        
+    elif cmd == ".roulette":
+        try:
+            msg = await bot.send_dice(chat_id, emoji=DiceEmoji.DICE, business_connection_id=cid)
+            await asyncio.sleep(2.5)
+            if msg.dice.value == 6:
+                await message.reply("💥 <b>БАМ!</b>\nТы проиграл. Русская рулетка не прощает ошибок...")
+            else:
+                await message.reply(f"🍀 <b>Ты выжил!</b>\nВыпало {msg.dice.value}. В следующий раз может не повезти.")
+        except Exception as e: await edit(f"⚠️ Ошибка анимации: {e}")
+        
+    elif cmd == ".quiz":
+        quiz_data = {
+            "q1": {"question": "Сколько будет 2 + 2 * 2?", "options": ["4", "6", "8", "10"], "correct": "6"},
+            "q2": {"question": "Какая планета самая большая?", "options": ["Марс", "Юпитер", "Сатурн", "Земля"], "correct": "Юпитер"},
+            "q3": {"question": "Кто написал 'Войну и мир'?", "options": ["Пушкин", "Толстой", "Достоевский", "Чехов"], "correct": "Толстой"}
+        }
+        q_key = random.choice(list(quiz_data.keys()))
+        q = quiz_data[q_key]
+        kb_rows = []
+        for opt in q["options"]:
+            kb_rows.append([InlineKeyboardButton(text=opt, callback_data=f"quiz_{q_key}_{opt}")])
+        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+        await edit(f"🧠 <b>Викторина</b>\n\n❓ {q['question']}\n\nВыбери правильный ответ:", reply_markup=kb)
+        
+    # ==================== СТАРЫЕ ИГРЫ И ФУНКЦИИ ====================
     elif cmd == ".xo":
         game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]; board = [" "] * 9
         data = {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "owner_id": owner_id, "board": board, "turn": "X"}
@@ -1427,6 +1469,29 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             await execute("DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])", chat_id, ids)
         except Exception as e: await edit(f"⚠️ {e}")
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
+
+# ==================== ОБРАБОТЧИК ВИКТОРИНЫ ====================
+@dp.callback_query(F.data.startswith("quiz_"))
+async def cb_quiz_answer(cb: CallbackQuery):
+    parts = cb.data.split("_", 2)
+    q_key = parts[1]
+    chosen = parts[2]
+    
+    quiz_data = {
+        "q1": {"correct": "6", "question": "Сколько будет 2 + 2 * 2?"},
+        "q2": {"correct": "Юпитер", "question": "Какая планета самая большая?"},
+        "q3": {"correct": "Толстой", "question": "Кто написал 'Войну и мир'?"}
+    }
+    
+    if q_key not in quiz_data: return await cb.answer("Вопрос устарел", show_alert=True)
+    correct = quiz_data[q_key]["correct"]
+    
+    if chosen == correct:
+        await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n✅ <b>Правильно!</b> Ответ: {correct}\n\n🎉 Молодец!", reply_markup=None)
+        await cb.answer("Верно! 🎉")
+    else:
+        await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n❌ <b>Ошибка!</b>\nТы выбрал: {chosen}\nПравильный ответ: <b>{correct}</b>", reply_markup=None)
+        await cb.answer("Неверно 😔", show_alert=True)
 
 # ==================== АНТИ-ИЗМЕНЕНИЕ ====================
 @dp.edited_business_message()
