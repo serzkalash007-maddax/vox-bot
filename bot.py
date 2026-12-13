@@ -20,6 +20,9 @@ import urllib.parse
 import uuid
 import base64
 import miniapp
+import content
+import ast
+import operator
 
 import aiohttp
 import asyncpg
@@ -333,11 +336,13 @@ async def set_commands():
         BotCommand(command="help", description="📜 Команды"),
         BotCommand(command="ref", description="🤝 Реферальная ссылка"),
         BotCommand(command="buy", description="💎 Купить подписку"),
+        BotCommand(command="ask", description="🎭 Анонимные вопросы"),
+        BotCommand(command="privacy", description="🔒 Приватность и данные"),
         BotCommand(command="admin", description="🛠 Админ-панель"),
     ])
     if APP_URL:
         try:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app")))
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Меню", web_app=WebAppInfo(url=f"{APP_URL}/app")))
         except Exception as e:
             log.warning("menu button: %s", e)
 
@@ -348,13 +353,13 @@ def copy_username_button():
 
 def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
-        *([[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
         [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
         [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
         [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"), InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
         [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"), InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
         [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"), InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
+        [InlineKeyboardButton(text="🎭 Анонимные вопросы", callback_data="m_anon"), InlineKeyboardButton(text="🔒 Приватность", callback_data="m_privacy")],
     ])
 
 def kb_back(to="m_root"):
@@ -427,10 +432,10 @@ CMD_PAGES = {
         "<code>.mins</code> — сапёр по очереди\n"
         "<code>.dice</code> — кубик\n"
         "<code>.casino</code> — слот-машина\n"
-        "<code>.tod</code> — правда или действие\n"
+        "<code>.tod</code> — правда или действие (по 100 карточек)\n"
         "<code>.slots</code> — слот с джекпотом\n"
         "<code>.roulette</code> — русская рулетка\n"
-        "<code>.quiz</code> — викторина\n"
+        "<code>.quiz</code> — викторина (100 вопросов, без повторов)\n"
         "<code>.rps</code> — камень/ножницы/бумага\n"
         "<code>.flip</code> — орёл/решка"
     ),
@@ -485,7 +490,7 @@ CMD_PAGES = {
         "<code>.count текст</code> — статистика текста\n"
         "<code>.now</code> — время (UTC)\n"
         "<code>.quote</code> — цитата дня\n"
-        "<code>.ask вопрос</code> — анонимный вопрос"
+        "<code>.ask</code> — ссылка для анонимных вопросов"
     ),
 }
 
@@ -564,6 +569,9 @@ def kb_admin(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButt
 async def cmd_start(message: Message):
     existed = await get_user(message.from_user.id)
     args = (message.text or "").split()
+    clear_wait(message.from_user.id)
+    if len(args) > 1 and args[1].startswith("ask_"):
+        return await start_anon_ask(message, args[1][4:])
     ref = None
     if len(args) > 1 and args[1].isdigit():
         ref = int(args[1])
@@ -581,7 +589,7 @@ async def cmd_start(message: Message):
         f"✏️ показывает изменения\n"
         f"🤖 отвечает через AI\n"
         f"🎮 игры, стиль и медиа в чатах\n\n"
-        f"{hello_bonus}Начни с кнопки <b>«Подключить Vox к профилю»</b>."
+        f"{hello_bonus}Начни с кнопки <b>«Подключить Vox к профилю»</b>.\n\n📱 Приложение с архивом — кнопка <b>«Меню»</b> слева от поля ввода."
     )
     if BANNER_URL:
         try:
@@ -592,6 +600,7 @@ async def cmd_start(message: Message):
 
 @dp.message(Command("menu"))
 async def cmd_menu(message: Message):
+    clear_wait(message.from_user.id)
     await add_user(message.from_user)
     await message.answer("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
 
@@ -681,6 +690,10 @@ async def cb_menu(cb: CallbackQuery):
             f"Награда: <b>+1 день тебе и другу</b>. За покупку друга: <b>+10% звёзд на баланс</b>.",
             reply_markup=kb_back()
         )
+    elif act == "anon":
+        await cb.message.edit_text(await anon_info(uid), reply_markup=kb_back())
+    elif act == "privacy":
+        await cb.message.edit_text(PRIVACY_TEXT, reply_markup=kb_privacy())
     elif act == "support":
         await cb.message.edit_text(
             f"🆘 <b>Поддержка Vox</b>\n\nОпиши проблему, создам тикет.\nСрочно: {ADMIN_USERNAME}",
@@ -795,7 +808,7 @@ async def cb_ticket_my(cb: CallbackQuery):
     await cb.message.edit_text(txt, reply_markup=kb_back("m_support"))
     await cb.answer()
 
-@dp.message(lambda m: m.from_user and m.from_user.id in awaiting_ticket)
+@dp.message(lambda m: m.from_user and m.from_user.id in awaiting_ticket and not (m.text or "").startswith("/"))
 async def on_ticket_text(message: Message):
     if message.text and message.text.startswith("/"):
         awaiting_ticket.discard(message.from_user.id); return
@@ -1029,6 +1042,37 @@ async def load_game(kind, game_id):
     raw = await get_set("_games", 0, f"{kind}:{game_id}", "")
     return json.loads(raw) if raw else None
 
+async def draw_card(cid, name, size):
+    """Тянет карточку из перемешанной колоды: пока не выпадут все, повторов нет."""
+    key = f"deck_{name}"
+    raw = await get_set(cid, 0, key, "")
+    try: deck = [i for i in json.loads(raw) if i < size] if raw else []
+    except Exception: deck = []
+    if not deck: deck = random.sample(range(size), size)
+    i = deck.pop()
+    await set_set(cid, 0, key, json.dumps(deck))
+    return i
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+        ast.Mod: operator.mod, ast.FloorDiv: operator.floordiv, ast.Pow: operator.pow,
+        ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+def safe_calc(expr: str):
+    """Безопасный калькулятор: только числа и арифметика, степени ограничены."""
+    if len(expr) > 100: raise ValueError("too long")
+    def ev(n, depth=0):
+        if depth > 20: raise ValueError("too deep")
+        if isinstance(n, ast.Expression): return ev(n.body, depth + 1)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool): return n.value
+        if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS: return _OPS[type(n.op)](ev(n.operand, depth + 1))
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            a, b = ev(n.left, depth + 1), ev(n.right, depth + 1)
+            if isinstance(n.op, ast.Pow) and (abs(b) > 100 or abs(a) > 1e6): raise ValueError("pow limit")
+            return _OPS[type(n.op)](a, b)
+        raise ValueError("bad expr")
+    res = ev(ast.parse(expr.strip(), mode="eval"))
+    return round(res, 10) if isinstance(res, float) else res
+
 @dp.callback_query(F.data == "noop")
 async def cb_noop(cb: CallbackQuery): await cb.answer()
 
@@ -1145,13 +1189,9 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             text += f"{i}. Чат <code>{r['chat_id']}</code> — <b>{r['cnt']}</b> сообщ.\n"
         await edit(text)
     elif cmd == ".ask":
-        if not arg: return await edit("Формат: .ask Вопрос")
-        row = await fetchrow("INSERT INTO anon_questions (owner_id, chat_id, question, asked_at) VALUES ($1,$2,$3,$4) RETURNING id", owner_id, chat_id, arg, int(time.time()))
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✍️ Ответить", callback_data=f"ans_{row['id']}")]])
-        try:
-            await bot.send_message(owner_chat_id, f"🎭 <b>Анонимный вопрос:</b>\n\n<i>{html.escape(arg)}</i>", reply_markup=kb)
-            await edit("✅ Вопрос отправлен анонимно!")
-        except Exception as e: await edit(f"⚠️ Ошибка: {e}")
+        link = f"https://t.me/{BOT_USERNAME}?start=ask_{owner_id}"
+        head = html.escape(arg) if arg else "Задай мне анонимный вопрос"
+        await edit(f"🎭 <b>{head}</b>\n\n👉 {link}\n\nЯ не узнаю, кто ты 😉")
     elif cmd == ".img":
         if not arg: return await edit("Формат: .img кот в космосе")
         await edit("🎨 Генерирую...")
@@ -1206,7 +1246,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
     elif cmd == ".calc":
         expr = arg.replace("^", "**").replace(",", ".").replace("×", "*").replace("÷", "/")
         if not expr or not re.fullmatch(r"[0-9+\-*/(). %]+", expr): return await edit("🧮 Формат: .calc 2+2*5")
-        try: res = eval(expr, {"__builtins__": {}}, {}); await edit(f"🧮 <code>{html.escape(arg)}</code> = <b>{res}</b>")
+        try: res = safe_calc(expr); await edit(f"🧮 <code>{html.escape(arg)}</code> = <b>{res}</b>")
         except Exception: await edit("🧮 Не могу посчитать.")
     elif cmd == ".weather":
         city = arg or "Москва"
@@ -1255,14 +1295,12 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             else: await message.reply(f"🍀 <b>Ты выжил!</b>\nВыпало {msg.dice.value}. В следующий раз может не повезти.")
         except Exception as e: await edit(f"⚠️ Ошибка анимации: {e}")
     elif cmd == ".quiz":
-        quiz_data = {
-            "q1": {"question": "Сколько будет 2 + 2 * 2?", "options": ["4", "6", "8", "10"], "correct": "6"},
-            "q2": {"question": "Какая планета самая большая?", "options": ["Марс", "Юпитер", "Сатурн", "Земля"], "correct": "Юпитер"},
-            "q3": {"question": "Кто написал 'Войну и мир'?", "options": ["Пушкин", "Толстой", "Достоевский", "Чехов"], "correct": "Толстой"}
-        }
-        q_key = random.choice(list(quiz_data.keys())); q = quiz_data[q_key]
-        kb_rows = [[InlineKeyboardButton(text=opt, callback_data=f"quiz_{q_key}_{opt}")] for opt in q["options"]]
-        await edit(f"🧠 <b>Викторина</b>\n\n❓ {q['question']}\n\nВыбери правильный ответ:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
+        qi = await draw_card(cid, "quiz", len(content.QUIZ)); q = content.QUIZ[qi]
+        order = random.sample(range(4), 4)
+        game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
+        await save_game("qz", game_id, {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "qi": qi})
+        kb_rows = [[InlineKeyboardButton(text=q[1 + o][:60], callback_data=f"qz:{game_id}:{o}")] for o in order]
+        await edit(f"🧠 <b>Викторина</b>\n\n❓ {html.escape(q[0])}\n\nВыбери правильный ответ:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
     elif cmd == ".xo":
         game_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]; board = [" "] * 9
         data = {"cid": cid, "chat_id": chat_id, "message_id": message.message_id, "owner_id": owner_id, "board": board, "turn": "X"}
@@ -1278,8 +1316,14 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         try: await bot.send_dice(chat_id, emoji=DiceEmoji.SLOT_MACHINE, business_connection_id=cid)
         except Exception: await message.answer_dice(emoji=DiceEmoji.SLOT_MACHINE)
     elif cmd == ".tod":
-        if random.random() < 0.5: await edit(f"🎲 <b>ПРАВДА</b>\n\n{random.choice(TOD_TRUTH)}")
-        else: await edit(f"🎲 <b>ДЕЙСТВИЕ</b>\n\n{random.choice(TOD_DARE)}")
+        a = arg.lower()
+        kind = "truth" if a.startswith(("п", "t")) else "dare" if a.startswith(("д", "d")) else random.choice(["truth", "dare"])
+        if kind == "truth":
+            i = await draw_card(cid, "truth", len(content.TRUTHS))
+            await edit(f"🎲 <b>ПРАВДА</b>\n\n{html.escape(content.TRUTHS[i])}")
+        else:
+            i = await draw_card(cid, "dare", len(content.DARES))
+            await edit(f"🎲 <b>ДЕЙСТВИЕ</b>\n\n{html.escape(content.DARES[i])}")
     elif cmd == ".tts":
         if not HAS_GTTS: return await edit("⚠️ gTTS не установлен.")
         txt = arg or (reply.text if reply and reply.text else "")
@@ -1562,35 +1606,133 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
 
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
-# ==================== ОБРАБОТЧИК ВИКТОРИНЫ ====================
-@dp.callback_query(F.data.startswith("quiz_"))
+# ==================== ВИКТОРИНА (ОТВЕТ) ====================
+@dp.callback_query(F.data.startswith("qz:"))
 async def cb_quiz_answer(cb: CallbackQuery):
-    parts = cb.data.split("_", 2); q_key = parts[1]; chosen = parts[2]
-    quiz_data = {"q1": {"correct": "6", "question": "Сколько будет 2 + 2 * 2?"}, "q2": {"correct": "Юпитер", "question": "Какая планета самая большая?"}, "q3": {"correct": "Толстой", "question": "Кто написал 'Войну и мир'?"}}
-    if q_key not in quiz_data: return await cb.answer("Вопрос устарел", show_alert=True)
-    correct = quiz_data[q_key]["correct"]
-    if chosen == correct:
-        await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n✅ <b>Правильно!</b> Ответ: {correct}\n\n🎉 Молодец!", reply_markup=None)
-        await cb.answer("Верно! 🎉")
-    else:
-        await cb.message.edit_text(f"🧠 <b>Викторина</b>\n\n❓ {quiz_data[q_key]['question']}\n\n❌ <b>Ошибка!</b>\nТы выбрал: {chosen}\nПравильный ответ: <b>{correct}</b>", reply_markup=None)
-        await cb.answer("Неверно 😔", show_alert=True)
+    _, game_id, pos_s = cb.data.split(":")
+    data = await load_game("qz", game_id)
+    if not data: return await cb.answer("Вопрос устарел", show_alert=True)
+    if data.get("done"): return await cb.answer("На этот вопрос уже ответили")
+    q = content.QUIZ[data["qi"]]; pos = int(pos_s); ok = pos == 0
+    data["done"] = True; await save_game("qz", game_id, data)
+    head = f"🧠 <b>Викторина</b>\n\n❓ {html.escape(q[0])}\n\n"
+    if ok: text = head + f"✅ <b>Правильно!</b> Ответ: {html.escape(q[1])}\n\n🎉 Молодец!"
+    else: text = head + f"❌ <b>Ошибка!</b>\nТы выбрал: {html.escape(q[1 + pos])}\nПравильный ответ: <b>{html.escape(q[1])}</b>"
+    try: await bot.edit_message_text(business_connection_id=data["cid"], chat_id=data["chat_id"], message_id=data["message_id"], text=text, reply_markup=None)
+    except Exception: pass
+    await cb.answer("Верно! 🎉" if ok else "Неверно 😔", show_alert=not ok)
 
-# ==================== АНОНИМНЫЙ ОТВЕТ ====================
+# ==================== АНОНИМНЫЕ ВОПРОСЫ ====================
+awaiting_anon = {}    # кто пишет вопрос: asker_id -> owner_id
+awaiting_answer = {}  # кто пишет ответ: owner_id -> question_id
+
+def clear_wait(uid):
+    awaiting_ticket.discard(uid); awaiting_anon.pop(uid, None); awaiting_answer.pop(uid, None)
+
+async def anon_info(uid):
+    link = f"https://t.me/{BOT_USERNAME}?start=ask_{uid}"
+    n = (await fetchrow("SELECT COUNT(*) c FROM anon_questions WHERE owner_id=$1", uid))["c"]
+    a = (await fetchrow("SELECT COUNT(*) c FROM anon_questions WHERE owner_id=$1 AND status='answered'", uid))["c"]
+    return (f"🎭 <b>Анонимные вопросы</b>\n\nТвоя ссылка:\n<code>{link}</code>\n\n"
+            f"Отправь её друзьям или выложи в сторис: они смогут задать вопрос анонимно, а ты ответишь через бота.\n"
+            f"В Business-чате команда <code>.ask</code> покажет её собеседнику.\n\n"
+            f"Получено: <b>{n}</b> · Отвечено: <b>{a}</b>")
+
+@dp.message(Command("ask"))
+async def cmd_ask(message: Message):
+    clear_wait(message.from_user.id); await add_user(message.from_user)
+    await message.answer(await anon_info(message.from_user.id))
+
+async def start_anon_ask(message: Message, owner_s: str):
+    if not owner_s.isdigit(): return await message.answer("❌ Ссылка неверная.")
+    owner = int(owner_s)
+    if owner == message.from_user.id: return await message.answer("🙃 Это твоя собственная ссылка — отправь её друзьям.")
+    if not await get_user(owner): return await message.answer("❌ Пользователь не найден.")
+    awaiting_anon[message.from_user.id] = owner
+    await message.answer("🎭 <b>Анонимный вопрос</b>\n\nНапиши вопрос одним сообщением — владелец ссылки не узнает, кто ты.\nОтмена — /menu")
+
+@dp.message(lambda m: m.from_user and m.from_user.id in awaiting_anon and not (m.text or "").startswith("/"))
+async def on_anon_question(message: Message):
+    uid = message.from_user.id; owner = awaiting_anon.get(uid)
+    q = (message.text or "").strip()
+    if not q: return await message.answer("Отправь вопрос текстом.")
+    awaiting_anon.pop(uid, None)
+    recent = (await fetchrow("SELECT COUNT(*) c FROM anon_questions WHERE owner_id=$1 AND chat_id=$2 AND asked_at>$3", owner, uid, int(time.time()) - 3600))["c"]
+    if recent >= 5: return await message.answer("⏳ Слишком много вопросов подряд. Попробуй через час.")
+    row = await fetchrow("INSERT INTO anon_questions (owner_id, chat_id, question, asked_at) VALUES ($1,$2,$3,$4) RETURNING id", owner, uid, q[:1000], int(time.time()))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✍️ Ответить", callback_data=f"ans_{row['id']}")]])
+    try:
+        await bot.send_message(owner, f"🎭 <b>Анонимный вопрос #{row['id']}</b>\n\n<i>{html.escape(q[:1000])}</i>", reply_markup=kb)
+        await message.answer("✅ Вопрос отправлен анонимно! Если владелец ответит — я пришлю ответ сюда.")
+    except Exception:
+        await execute("DELETE FROM anon_questions WHERE id=$1", row["id"])
+        await message.answer("⚠️ Не получилось доставить вопрос: владелец не запускал бота.")
+
 @dp.callback_query(F.data.startswith("ans_"))
 async def cb_anon_answer(cb: CallbackQuery):
     q_id = int(cb.data.split("_")[1])
-    await cb.message.reply(f"✍️ Напиши ответ <b>реплаем</b> на это сообщение, и я перешлю его анониму.", reply_markup=types.ForceReply(selective=True))
+    row = await fetchrow("SELECT owner_id, status FROM anon_questions WHERE id=$1", q_id)
+    if not row or row["owner_id"] != cb.from_user.id: return await cb.answer("Это не твой вопрос", show_alert=True)
+    if row["status"] == "answered": return await cb.answer("Ты уже ответил на этот вопрос", show_alert=True)
+    awaiting_answer[cb.from_user.id] = q_id
+    await cb.message.reply(f"✍️ Напиши ответ на вопрос <b>#{q_id}</b> одним сообщением — я перешлю его анониму.\nОтмена — /menu")
     await cb.answer()
 
-@dp.message(F.reply_to_message, F.text)
-async def handle_anon_reply(message: Message):
-    if not message.reply_to_message.text or "Анонимный вопрос" not in message.reply_to_message.text: return
-    row = await fetchrow("SELECT id FROM anon_questions WHERE status='pending' ORDER BY id DESC LIMIT 1")
-    if not row: return
-    q_id = row["id"]
-    await execute("UPDATE anon_questions SET answer=$1, answered_at=$2, status='answered' WHERE id=$3", message.text, int(time.time()), q_id)
-    await message.reply("✅ Ответ отправлен анониму!")
+@dp.message(lambda m: m.from_user and m.from_user.id in awaiting_answer and not (m.text or "").startswith("/"))
+async def on_anon_answer(message: Message):
+    uid = message.from_user.id; q_id = awaiting_answer.get(uid)
+    ans = (message.text or "").strip()
+    if not ans: return await message.answer("Отправь ответ текстом.")
+    awaiting_answer.pop(uid, None)
+    row = await fetchrow("SELECT * FROM anon_questions WHERE id=$1 AND owner_id=$2", q_id, uid)
+    if not row or row["status"] == "answered": return await message.answer("Вопрос не найден или уже отвечен.")
+    try:
+        await bot.send_message(row["chat_id"], f"💬 <b>Тебе ответили на анонимный вопрос!</b>\n\n❓ <i>{html.escape(row['question'])}</i>\n\n💬 {html.escape(ans[:3000])}")
+    except Exception:
+        return await message.answer("⚠️ Не удалось доставить: автор вопроса заблокировал бота.")
+    await execute("UPDATE anon_questions SET answer=$1, answered_at=$2, status='answered' WHERE id=$3", ans, int(time.time()), q_id)
+    await message.answer("✅ Ответ отправлен анониму!")
+
+# ==================== ПРИВАТНОСТЬ ====================
+PRIVACY_TEXT = (
+    "🔒 <b>Приватность Vox</b>\n\n"
+    "<b>Что хранится:</b>\n"
+    "• сообщения из подключённых Business-чатов — <b>30 дней</b> (нужны, чтобы поймать удаление и правку);\n"
+    "• архив удалённых и изменённых сообщений для приложения — <b>90 дней</b>;\n"
+    "• анонимные вопросы и ответы на них.\n\n"
+    "Файлы хранит сам Telegram, у бота только ссылка на них. В приложении архив видишь только ты.\n"
+    "Тексты команд <code>.ai</code>, <code>.tr</code> и авто-ответов отправляются в AI-сервис DeepSeek.\n\n"
+    "Ты можешь удалить свои данные в любой момент:"
+)
+
+def kb_privacy():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🗑 Удалить мой архив", callback_data="priv_del")],
+        [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
+    ])
+
+@dp.message(Command("privacy"))
+async def cmd_privacy(message: Message):
+    await message.answer(PRIVACY_TEXT, reply_markup=kb_privacy())
+
+@dp.callback_query(F.data == "priv_del")
+async def cb_priv_del(cb: CallbackQuery):
+    await cb.message.edit_text(
+        "⚠️ <b>Удалить весь архив?</b>\n\nБудут стёрты сохранённые сообщения, архив удалённых и изменённых, а также анонимные вопросы к тебе. Это нельзя отменить.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Да, удалить всё", callback_data="priv_del_yes")],
+            [InlineKeyboardButton(text="‹ Отмена", callback_data="m_privacy")],
+        ]))
+    await cb.answer()
+
+@dp.callback_query(F.data == "priv_del_yes")
+async def cb_priv_del_yes(cb: CallbackQuery):
+    uid = cb.from_user.id
+    await execute("DELETE FROM vox_log WHERE owner_id=$1", uid)
+    await execute("DELETE FROM messages WHERE connection_id IN (SELECT connection_id FROM connections WHERE owner_id=$1)", uid)
+    await execute("DELETE FROM anon_questions WHERE owner_id=$1", uid)
+    await cb.message.edit_text("✅ Готово, твой архив удалён.", reply_markup=kb_back())
+    await cb.answer()
 
 # ==================== АНТИ-ИЗМЕНЕНИЕ ====================
 @dp.edited_business_message()
@@ -1666,7 +1808,9 @@ async def daily_sub_decrement():
 
 async def cleanup_old_messages():
     while True:
-        try: await execute("DELETE FROM messages WHERE date < $1", int(time.time()) - 30 * 86400)
+        try:
+            await execute("DELETE FROM messages WHERE date < $1", int(time.time()) - 30 * 86400)
+            await execute("DELETE FROM vox_log WHERE ts < $1", int(time.time()) - 90 * 86400)
         except Exception as e: log.warning("messages cleanup: %s", e)
         await asyncio.sleep(6 * 3600)
 

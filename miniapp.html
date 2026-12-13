@@ -48,11 +48,12 @@ let D=null,tab='del',flt='all',q='';
 const TABS=[['del','🗑','Удалённые'],['edit','✏️','Правки'],['stats','📊','Статистика'],['me','👤','Профиль']];
 const CH=[['all','Все'],['photo','🖼 Фото'],['video','🎬 Видео'],['voice','🎙 Голос'],['text','💬 Текст']];
 const U=id=>`/api/media?auth=${A}&id=${id}`;
+function fail(e){e.outerHTML='<div class="old">⚠️ Файл не загрузился: он больше 20 МБ или устарел. Он сохранён в чате с ботом.</div>'}
 function media(i){const t=i.media_type;if(!t)return'';
- if(t=='photo'||t=='sticker')return`<img loading="lazy" src="${U(i.id)}">`;
- if(t=='video')return`<video controls preload="none" playsinline src="${U(i.id)}"></video>`;
- if(t=='video_note')return`<video class="round" controls preload="none" playsinline src="${U(i.id)}"></video>`;
- if(t=='voice'||t=='audio')return`<audio controls preload="none" src="${U(i.id)}"></audio>`;
+ if(t=='photo'||t=='sticker')return`<img loading="lazy" src="${U(i.id)}" onerror="fail(this)">`;
+ if(t=='video')return`<video controls preload="none" playsinline src="${U(i.id)}" onerror="fail(this)"></video>`;
+ if(t=='video_note')return`<video class="round" controls preload="none" playsinline src="${U(i.id)}" onerror="fail(this)"></video>`;
+ if(t=='voice'||t=='audio')return`<audio controls preload="none" src="${U(i.id)}" onerror="fail(this)"></audio>`;
  return`<a href="${U(i.id)}" target="_blank">📎 Скачать файл</a>`}
 function card(i){
  const d=new Date(i.ts*1000).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
