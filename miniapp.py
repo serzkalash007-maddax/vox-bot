@@ -127,6 +127,18 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
             headers={"Cache-Control": "private, max-age=3600"},
         )
 
+    async def delete(r):
+        u = user_of(r)
+        rid = r.query.get("id", "")
+        if rid == "all":
+            await fetchall("DELETE FROM vox_log WHERE owner_id=$1 RETURNING id", u["id"])
+        elif rid.isdigit():
+            await fetchall("DELETE FROM vox_log WHERE id=$1 AND owner_id=$2 RETURNING id", int(rid), u["id"])
+        else:
+            raise web.HTTPBadRequest()
+        return web.json_response({"ok": True})
+
+    app.router.add_post("/api/delete", delete)
     app.router.add_get("/app", page)
     app.router.add_get("/api/data", data)
     app.router.add_get("/api/media", media)

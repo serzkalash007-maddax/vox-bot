@@ -21,6 +21,7 @@ import uuid
 import base64
 import miniapp
 import content
+import extras
 import ast
 import operator
 
@@ -199,6 +200,7 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak INTEGER DEFAULT 0",
         ]
         for m in migrations:
             try:
@@ -208,6 +210,7 @@ async def db_init():
 
     async with pool.acquire() as c:
         await miniapp.init_db(c)
+        await extras.init_db(c)
 
     log.info("Database connected OK")
 
@@ -282,12 +285,15 @@ async def is_muted(cid, chat_id, uid) -> bool:
     return await fetchrow("SELECT 1 FROM mutes WHERE connection_id=$1 AND chat_id=$2 AND user_id=$3", cid, chat_id, uid) is not None
 
 async def claim_daily_bonus(uid):
+    """Ежедневный бонус с серией: каждые 7 дней подряд +1 ⭐ (максимум 6 ⭐)."""
     user = await get_user(uid)
     if not user: return None, 0
-    now = int(time.time())
-    if now - (user["last_bonus"] or 0) < 86400: return False, 0
-    await execute("UPDATE users SET stars_balance = stars_balance + 4, last_bonus = $1 WHERE user_id = $2", now, uid)
-    return True, 4
+    now = int(time.time()); last = user["last_bonus"] or 0
+    if now - last < 86400: return False, 0
+    streak = ((user["streak"] or 0) + 1) if now - last < 172800 else 1
+    amount = 4 + min(streak // 7, 2)
+    await execute("UPDATE users SET stars_balance = stars_balance + $1, last_bonus = $2, streak = $3 WHERE user_id = $4", amount, now, streak, uid)
+    return True, amount
 
 # ==================== HTTP / AI ====================
 async def http_json(url, method="GET", **kw):
@@ -388,7 +394,7 @@ def kb_cmds():
         [InlineKeyboardButton(text="🎮 Игры", callback_data="c_games"), InlineKeyboardButton(text="🎙 Голос", callback_data="c_voice")],
         [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"), InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
         [InlineKeyboardButton(text="🤖 AI", callback_data="c_ai"), InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
-        [InlineKeyboardButton(text="🛠 Утилиты", callback_data="c_utils")],
+        [InlineKeyboardButton(text="🛠 Утилиты", callback_data="c_utils"), InlineKeyboardButton(text="✨ Новое", callback_data="c_extra")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
 
@@ -495,6 +501,8 @@ CMD_PAGES = {
 }
 
 # ==================== ПРОФИЛЬ / АДМИНКА ====================
+CMD_PAGES["extra"] = extras.EXTRA_PAGE
+
 def progress_bar(days, total=30):
     if days >= 36500: return "♾️ навсегда"
     filled = max(0, min(10, round((days / total) * 10))) if total else 0
@@ -636,7 +644,7 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "bonus":
         success, amount = await claim_daily_bonus(uid)
         if success:
-            await cb.message.edit_text(f"🎁 <b>Бонус получен!</b>\n\nНачислено <b>{amount} ⭐</b> на баланс.", reply_markup=kb_back("m_root"))
+            await cb.message.edit_text(f"🎁 <b>Бонус получен!</b>\n\nНачислено <b>{amount} ⭐</b> на баланс.\n🔥 Серия: <b>{(await get_user(uid))['streak']} дн.</b> (приходи каждый день!)", reply_markup=kb_back("m_root"))
             await cb.answer(f"+{amount} ⭐")
         else: await cb.answer("❌ Бонус уже получен сегодня. Приходи завтра!", show_alert=True)
     elif act == "connect":
@@ -941,6 +949,7 @@ async def on_business_message(message: types.Message):
             try: await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
             except Exception: pass
             return
+        if await sub_ok(owner_id): await extras.on_partner(message, cid, owner_id, text)
         if await get_set(cid, message.chat.id, "clone", "0") == "1" and text:
             try: await message.answer(html.escape(text))
             except Exception: pass
@@ -1156,7 +1165,8 @@ HELP_BUSINESS = (
     "<b>Медиа:</b> .img .watermark .story .circle .round .qr .tt .inst .yt .music\n"
     "<b>AI:</b> .ai .autoai\n"
     "<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del\n"
-    "<b>Утилиты:</b> .tr .random .convert .genpass .uuid .b64 .unb64 .short .color .reverse .count .now"
+    "<b>Утилиты:</b> .tr .random .convert .genpass .uuid .b64 .unb64 .short .color .reverse .count .now\n"
+    "<b>Новое:</b> .8ball .choose .ship .rate .joke .fact .roast .compliment .horo .summary .remind .note .afk .guess .mock .clap .spoiler .activity .words"
 )
 
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
@@ -1604,6 +1614,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         now = time.strftime("%H:%M:%S", time.gmtime()); date = time.strftime("%d.%m.%Y", time.gmtime())
         await edit(f"🕒 <b>Сейчас (UTC):</b>\n{date} | {now}")
 
+    elif await extras.handle(cmd, arg, message, cid, chat_id, owner_id, owner_chat_id, edit): pass
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
 # ==================== ВИКТОРИНА (ОТВЕТ) ====================
@@ -1699,9 +1710,9 @@ PRIVACY_TEXT = (
     "<b>Что хранится:</b>\n"
     "• сообщения из подключённых Business-чатов — <b>30 дней</b> (нужны, чтобы поймать удаление и правку);\n"
     "• архив удалённых и изменённых сообщений для приложения — <b>90 дней</b>;\n"
-    "• анонимные вопросы и ответы на них.\n\n"
+    "• анонимные вопросы, заметки и напоминания.\n\n"
     "Файлы хранит сам Telegram, у бота только ссылка на них. В приложении архив видишь только ты.\n"
-    "Тексты команд <code>.ai</code>, <code>.tr</code> и авто-ответов отправляются в AI-сервис DeepSeek.\n\n"
+    "Тексты команд <code>.ai</code>, <code>.tr</code>, <code>.summary</code> и авто-ответов отправляются в AI-сервис DeepSeek.\n\n"
     "Ты можешь удалить свои данные в любой момент:"
 )
 
@@ -1731,6 +1742,8 @@ async def cb_priv_del_yes(cb: CallbackQuery):
     await execute("DELETE FROM vox_log WHERE owner_id=$1", uid)
     await execute("DELETE FROM messages WHERE connection_id IN (SELECT connection_id FROM connections WHERE owner_id=$1)", uid)
     await execute("DELETE FROM anon_questions WHERE owner_id=$1", uid)
+    await execute("DELETE FROM vox_notes WHERE owner_id=$1", uid)
+    await execute("DELETE FROM vox_reminders WHERE owner_id=$1", uid)
     await cb.message.edit_text("✅ Готово, твой архив удалён.", reply_markup=kb_back())
     await cb.answer()
 
@@ -1842,6 +1855,8 @@ async def main():
     if not BOT_TOKEN: raise RuntimeError("Нет BOT_TOKEN")
     if not DATABASE_URL: raise RuntimeError("Нет DATABASE_URL")
     await db_init(); await set_commands()
+    extras.setup(dp, bot, ADMIN_ID, fetchrow, fetchall, execute, get_set, set_set, ai_text)
+    asyncio.create_task(extras.reminder_loop())
     asyncio.create_task(daily_sub_decrement()); asyncio.create_task(cleanup_old_messages()); asyncio.create_task(cleanup_old_games())
     await start_web(); await bot.delete_webhook(drop_pending_updates=True)
     log.info("Vox запущен. Все системы активны.")

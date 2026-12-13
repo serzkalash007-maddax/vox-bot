@@ -49,6 +49,8 @@ const TABS=[['del','🗑','Удалённые'],['edit','✏️','Правки']
 const CH=[['all','Все'],['photo','🖼 Фото'],['video','🎬 Видео'],['voice','🎙 Голос'],['text','💬 Текст']];
 const U=id=>`/api/media?auth=${A}&id=${id}`;
 function fail(e){e.outerHTML='<div class="old">⚠️ Файл не загрузился: он больше 20 МБ или устарел. Он сохранён в чате с ботом.</div>'}
+function del(id){tg.showConfirm('Удалить из архива?',async ok=>{if(!ok)return;const r=await fetch(`/api/delete?auth=${A}&id=${id}`,{method:'POST'});if(r.ok){D.items=D.items.filter(x=>x.id!=id);render()}})}
+function clearAll(){tg.showConfirm('Удалить ВЕСЬ архив? Это нельзя отменить.',async ok=>{if(!ok)return;await fetch(`/api/delete?auth=${A}&id=all`,{method:'POST'});D.items=[];D.stats={deleted:0,edited:0,media:0,days:{},top:[]};render()})}
 function media(i){const t=i.media_type;if(!t)return'';
  if(t=='photo'||t=='sticker')return`<img loading="lazy" src="${U(i.id)}" onerror="fail(this)">`;
  if(t=='video')return`<video controls preload="none" playsinline src="${U(i.id)}" onerror="fail(this)"></video>`;
@@ -59,7 +61,7 @@ function card(i){
  const d=new Date(i.ts*1000).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
  const body=i.kind=='edited'?`<div class="old">${esc(i.text)}</div><div class="new">${esc(i.new_text)}</div>`
   :`${media(i)}${i.text?`<p>${esc(i.text)}</p>`:''}`;
- return`<div class="card"><div class="h"><b>${esc(i.name)}</b><span>${d}</span></div>${body}</div>`}
+ return`<div class="card"><div class="h"><b>${esc(i.name)}</b><span>${d} <a onclick="del(${i.id})" style="cursor:pointer">🗑</a></span></div>${body}</div>`}
 function list(kind){
  let a=D.items.filter(i=>i.kind==kind);
  if(kind=='deleted'&&flt!='all')a=a.filter(i=>flt=='text'?!i.media_type:(i.media_type==flt||(flt=='voice'&&i.media_type=='audio')));
@@ -77,7 +79,7 @@ function prof(){const l=`https://t.me/${D.bot}?start=${D.uid}`;
  <div class="row"><span>Баланс</span><b>${D.stars} ⭐</b></div></div>
  <div class="card"><b>🤝 Реферальная ссылка</b><p class="mono">${l}</p>
  <button onclick="navigator.clipboard.writeText('${l}');tg.HapticFeedback.notificationOccurred('success');tg.showAlert('Скопировано!')">Скопировать</button>
- <button onclick="tg.openTelegramLink('https://t.me/${D.bot}')">Продлить в боте</button></div>`}
+ <button onclick="tg.openTelegramLink('https://t.me/${D.bot}')">Продлить в боте</button> <button style="background:#d33" onclick="clearAll()">🗑 Очистить архив</button></div>`}
 function render(){
  const lst=tab=='del'||tab=='edit';
  $('#bar').style.display=lst?'block':'none';
