@@ -22,6 +22,8 @@ import base64
 import miniapp
 import content
 import extras
+import pack
+from pages import CMD_PAGES, HELP_BUSINESS, INFO_TEXT
 import ast
 import operator
 
@@ -33,7 +35,7 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery,
     BotCommand, BusinessConnection, BusinessMessagesDeleted,
-    LabeledPrice, PreCheckoutQuery, FSInputFile, URLInputFile, WebAppInfo, MenuButtonWebApp,
+    LabeledPrice, PreCheckoutQuery, FSInputFile, URLInputFile, WebAppInfo, MenuButtonWebApp, MenuButtonCommands,
 )
 from aiogram.enums import DiceEmoji, ParseMode, ChatAction
 from aiogram.client.default import DefaultBotProperties
@@ -323,12 +325,39 @@ async def ai_text(prompt: str, system: str = None) -> str:
 async def translate_text(text: str, lang: str) -> str:
     return await ai_text(text, system=f"Переведи текст на язык с кодом '{lang}'. Верни ТОЛЬКО перевод.")
 
+_FFMPEG = None
+
+def ffmpeg_exe():
+    global _FFMPEG
+    if _FFMPEG is None:
+        import shutil
+        _FFMPEG = shutil.which("ffmpeg") or ""
+        if not _FFMPEG:
+            try:
+                import imageio_ffmpeg
+                _FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception as e:
+                log.warning("imageio-ffmpeg: %s", e)
+    return _FFMPEG
+
 async def run_ff(args) -> bool:
+    run_ff.err = ""
+    exe = ffmpeg_exe()
+    if not exe:
+        run_ff.err = "ffmpeg не найден — добавь imageio-ffmpeg в requirements.txt"; return False
     try:
-        proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        await proc.communicate()
+        proc = await asyncio.create_subprocess_exec(exe, "-y", "-hide_banner", "-loglevel", "error", *args,
+                                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        try: _, err = await asyncio.wait_for(proc.communicate(), timeout=120)
+        except asyncio.TimeoutError:
+            proc.kill(); run_ff.err = "таймаут обработки"; return False
+        if proc.returncode != 0:
+            lines = (err or b"").decode(errors="ignore").strip().splitlines()
+            run_ff.err = lines[-1][:200] if lines else f"код {proc.returncode}"
         return proc.returncode == 0
-    except FileNotFoundError: return False
+    except Exception as e:
+        run_ff.err = str(e)[:200]; return False
+run_ff.err = ""
 
 def tmp(name):
     return os.path.join(TMP_DIR, f"{int(time.time()*1000)}_{random.randint(100,999)}_{name}")
@@ -336,21 +365,21 @@ def tmp(name):
 # ==================== UI ====================
 async def set_commands():
     await bot.set_my_commands([
-        BotCommand(command="start", description="🚀 Запустить Vox"),
         BotCommand(command="menu", description="🏠 Главное меню"),
+        BotCommand(command="start", description="🚀 Запустить Vox"),
+        BotCommand(command="about", description="📖 Что умеет Vox"),
+        BotCommand(command="help", description="📜 Все команды по разделам"),
+        BotCommand(command="app", description="📱 Открыть Vox App"),
         BotCommand(command="profile", description="👤 Мой профиль"),
-        BotCommand(command="help", description="📜 Команды"),
-        BotCommand(command="ref", description="🤝 Реферальная ссылка"),
         BotCommand(command="buy", description="💎 Купить подписку"),
+        BotCommand(command="ref", description="🤝 Реферальная ссылка"),
         BotCommand(command="ask", description="🎭 Анонимные вопросы"),
+        BotCommand(command="top", description="🏆 Топ приглашающих"),
         BotCommand(command="privacy", description="🔒 Приватность и данные"),
         BotCommand(command="admin", description="🛠 Админ-панель"),
     ])
-    if APP_URL:
-        try:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Меню", web_app=WebAppInfo(url=f"{APP_URL}/app")))
-        except Exception as e:
-            log.warning("menu button: %s", e)
+    try: await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception as e: log.warning("menu button: %s", e)
 
 def copy_username_button():
     if CopyTextButton:
@@ -359,6 +388,7 @@ def copy_username_button():
 
 def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
+        *([[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
         [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
         [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
@@ -390,11 +420,12 @@ def kb_connect():
 
 def kb_cmds():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="ℹ️ Инфо", callback_data="c_info"), InlineKeyboardButton(text="🎨 Стиль", callback_data="c_style")],
+        [InlineKeyboardButton(text="🤖 ИИ", callback_data="c_ai"), InlineKeyboardButton(text="✍️ Текст", callback_data="c_text")],
         [InlineKeyboardButton(text="🎮 Игры", callback_data="c_games"), InlineKeyboardButton(text="🎙 Голос", callback_data="c_voice")],
-        [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"), InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
-        [InlineKeyboardButton(text="🤖 AI", callback_data="c_ai"), InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
-        [InlineKeyboardButton(text="🛠 Утилиты", callback_data="c_utils"), InlineKeyboardButton(text="✨ Новое", callback_data="c_extra")],
+        [InlineKeyboardButton(text="🖼 Медиа", callback_data="c_media"), InlineKeyboardButton(text="🛠 Утилиты", callback_data="c_utils")],
+        [InlineKeyboardButton(text="📊 Инфо", callback_data="c_info"), InlineKeyboardButton(text="😄 Веселье", callback_data="c_fun")],
+        [InlineKeyboardButton(text="🗂 Личное", callback_data="c_personal"), InlineKeyboardButton(text="🛡 Модерация", callback_data="c_mod")],
+        [InlineKeyboardButton(text="👤 Профиль", callback_data="c_profile")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
     ])
 
@@ -405,104 +436,7 @@ def kb_plans():
     rows.append([InlineKeyboardButton(text="‹ Назад", callback_data="m_sub")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-CMD_PAGES = {
-    "info": (
-        "<b>ℹ️ Информация</b>\n\n"
-        "<code>.help</code> — список команд\n"
-        "<code>.ping</code> — проверка связи\n"
-        "<code>.online</code> — вечный онлайн\n"
-        "<code>.stats</code> — статистика чата\n"
-        "<code>.top</code> — топ чатов\n"
-        "<code>.info</code> — инфо о пользователе\n"
-        "<code>.who</code> — WHOIS\n"
-        "<code>.calc 2+2</code> — калькулятор\n"
-        "<code>.weather Москва</code> — погода\n"
-        "<code>.time Москва</code> — время\n"
-        "<code>.password 16</code> — пароль\n"
-        "<code>.crypto 1 btc usd</code> — крипта"
-    ),
-    "style": (
-        "<b>🎨 Оформление</b>\n\n"
-        "<code>.kawaii</code> — кавай\n"
-        "<code>.bold</code> — жирный\n"
-        "<code>.italic</code> — курсив\n"
-        "<code>.underline</code> — подчёркнутый\n"
-        "<code>.monospace</code> — моноширинный\n"
-        "<code>.clone</code> — повтор сообщений\n"
-        "<code>.language en</code> — автоперевод\n"
-        "<code>.language off</code> — выключить"
-    ),
-    "games": (
-        "<b>🎮 Игры на двоих</b>\n\n"
-        "<code>.xo</code> — крестики-нолики кнопками\n"
-        "<code>.mins</code> — сапёр по очереди\n"
-        "<code>.dice</code> — кубик\n"
-        "<code>.casino</code> — слот-машина\n"
-        "<code>.tod</code> — правда или действие (по 100 карточек)\n"
-        "<code>.slots</code> — слот с джекпотом\n"
-        "<code>.roulette</code> — русская рулетка\n"
-        "<code>.quiz</code> — викторина (100 вопросов, без повторов)\n"
-        "<code>.rps</code> — камень/ножницы/бумага\n"
-        "<code>.flip</code> — орёл/решка"
-    ),
-    "voice": (
-        "<b>🎙 Голос</b>\n\n"
-        "<code>.tts текст</code> — текст в голосовое\n"
-        "<code>.voicefx бас</code> — эффект на голосовое"
-    ),
-    "media": (
-        "<b>🖼 Медиа</b>\n\n"
-        "<code>.img текст</code> — генерация картинок\n"
-        "<code>.watermark текст</code> — водяной знак\n"
-        "<code>.story</code> — сетка 3×3\n"
-        "<code>.circle</code> — кружок\n"
-        "<code>.round</code> — быстрый кружок\n"
-        "<code>.qr текст</code> — QR-код\n"
-        "<code>.tt ссылка</code> — скачать TikTok\n"
-        "<code>.inst ссылка</code> — скачать Instagram\n"
-        "<code>.yt ссылка</code> — скачать YouTube\n"
-        "<code>.music запрос</code> — музыка"
-    ),
-    "profile": (
-        "<b>👤 Профиль</b>\n\n"
-        "<code>.copytg</code> — скопировать профиль по реплаю\n"
-        "<code>.who</code> — WHOIS"
-    ),
-    "ai": (
-        "<b>🤖 AI</b>\n\n"
-        "<code>.ai вопрос</code> — спросить DeepSeek\n"
-        "<code>.autoai</code> — автоответы AI"
-    ),
-    "mod": (
-        "<b>🛡 Модерация</b>\n\n"
-        "<code>.mute</code> / <code>.unmute</code> — мут\n"
-        "<code>.pin</code> / <code>.unpin</code> — закреп\n"
-        "<code>.spam 10 текст</code> — спам\n"
-        "<code>.stop</code> — остановить спам\n"
-        "<code>.del 5</code> — удалить свои сообщения"
-    ),
-    "utils": (
-        "<b>🛠 Утилиты</b>\n\n"
-        "<code>.tr en Привет</code> — перевод\n"
-        "<code>.random 1 100</code> — рандом\n"
-        "<code>.convert 100 usd rub</code> — конвертер валют\n"
-        "<code>.genpass 16</code> — генератор паролей\n"
-        "<code>.uuid</code> — уникальный ID\n"
-        "<code>.b64 текст</code> — шифрование Base64\n"
-        "<code>.unb64 код</code> — расшифровка Base64\n"
-        "<code>.short ссылка</code> — сократить ссылку\n"
-        "<code>.color</code> — случайный цвет\n"
-        "<code>.reverse текст</code> — перевернуть текст\n"
-        "<code>.count текст</code> — статистика текста\n"
-        "<code>.now</code> — время (UTC)\n"
-        "<code>.quote</code> — цитата дня\n"
-        "<code>.ask</code> — ссылка для анонимных вопросов"
-    ),
-}
-
 # ==================== ПРОФИЛЬ / АДМИНКА ====================
-CMD_PAGES["extra"] = extras.EXTRA_PAGE
-
 def progress_bar(days, total=30):
     if days >= 36500: return "♾️ навсегда"
     filled = max(0, min(10, round((days / total) * 10))) if total else 0
@@ -612,6 +546,16 @@ async def cmd_menu(message: Message):
     await add_user(message.from_user)
     await message.answer("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
 
+@dp.message(Command("app"))
+async def cmd_app(message: Message):
+    if not APP_URL: return await message.answer("📱 Приложение ещё не настроено.")
+    await message.answer("📱 <b>Vox App</b> — архив удалённых и изменённых сообщений, поиск, статистика и профиль.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]]))
+
+@dp.message(Command("about"))
+async def cmd_about(message: Message):
+    await message.answer(INFO_TEXT, reply_markup=kb_back())
+
 @dp.message(Command("profile"))
 async def cmd_profile(message: Message):
     await add_user(message.from_user)
@@ -659,19 +603,7 @@ async def cb_menu(cb: CallbackQuery):
         )
     elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
-        await cb.message.edit_text(
-            f"📖 <b>Что умеет Vox</b>\n\n"
-            f"🕵️ <b>Анти-удаление:</b> Сохраняет удалённые сообщения и показывает изменения.\n"
-            f"🤖 <b>AI:</b> Отвечает на вопросы, генерирует текст и автоответы.\n"
-            f"🎮 <b>Игры:</b> Крестики-нолики, сапёр, слоты, рулетка, викторина.\n"
-            f"📊 <b>Статистика:</b> Показывает данные о вашем чате.\n"
-            f"🎨 <b>Оформление:</b> Меняет стиль сообщений, переводит.\n"
-            f"🖼 <b>Медиа:</b> Скачивает видео, делает кружки, QR-коды и картинки.\n"
-            f"🛠 <b>Утилиты:</b> Конвертер валют, генератор паролей, шифрование и др.\n"
-            f"💎 <b>Подписка:</b> Оплата через Stars, бонусы и рефералка.\n\n"
-            f"🎁 Новым — <b>24 часа пробного доступа</b>.",
-            reply_markup=kb_back()
-        )
+        await cb.message.edit_text(INFO_TEXT, reply_markup=kb_back())
     elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
     elif act == "games": await cb.message.edit_text(CMD_PAGES["games"], reply_markup=kb_back())
     elif act == "ai": await cb.message.edit_text(CMD_PAGES["ai"], reply_markup=kb_back())
@@ -1155,20 +1087,6 @@ async def cb_mines_new(cb: CallbackQuery):
     await cb.answer("Новая игра")
 
 # ==================== BUSINESS COMMANDS ====================
-HELP_BUSINESS = (
-    "📜 <b>Команды Vox</b>\n\n"
-    "<b>Инфо:</b> .help .ping .online .stats .info .who .calc .weather .time .password .crypto .top .ask\n"
-    "<b>Веселье:</b> .fuck .love .gay .secret .type .podkat .troll .quote\n"
-    "<b>Стиль:</b> .kawaii .bold .italic .underline .monospace .clone .language\n"
-    "<b>Игры:</b> .xo .mins .dice .casino .tod .slots .roulette .quiz .rps .flip\n"
-    "<b>Голос:</b> .tts .voicefx\n"
-    "<b>Медиа:</b> .img .watermark .story .circle .round .qr .tt .inst .yt .music\n"
-    "<b>AI:</b> .ai .autoai\n"
-    "<b>Модерация:</b> .mute .unmute .pin .unpin .spam .stop .del\n"
-    "<b>Утилиты:</b> .tr .random .convert .genpass .uuid .b64 .unb64 .short .color .reverse .count .now\n"
-    "<b>Новое:</b> .8ball .choose .ship .rate .joke .fact .roast .compliment .horo .summary .remind .note .afk .guess .mock .clap .spoiler .activity .words"
-)
-
 async def handle_business_command(message: types.Message, cid, owner_id, owner_chat_id):
     raw = message.text; parts = raw.split(maxsplit=1); cmd = parts[0].lower(); arg = parts[1].strip() if len(parts) > 1 else ""
     chat_id = message.chat.id; reply = message.reply_to_message
@@ -1338,8 +1256,8 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         if not HAS_GTTS: return await edit("⚠️ gTTS не установлен.")
         txt = arg or (reply.text if reply and reply.text else "")
         if not txt: return await edit("Формат: .tts текст")
-        lang = "ru"
-        if txt.lower().startswith("en "): lang, txt = "en", txt[3:]
+        lang = "ru"; first = txt.split(maxsplit=1)
+        if len(first) == 2 and first[0].lower() in ("en", "ru", "uk", "de", "fr", "es", "it", "pt", "tr", "pl", "ja", "ko", "zh-cn", "ar", "hi"): lang, txt = first[0].lower(), first[1]
         await edit("🎙 Записываю..."); mp3, ogg = tmp("tts.mp3"), tmp("tts.ogg")
         try:
             await asyncio.to_thread(lambda: gTTS(text=txt, lang=lang).save(mp3))
@@ -1349,24 +1267,6 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (mp3, ogg):
-                if os.path.exists(f): os.remove(f)
-    elif cmd == ".voicefx":
-        src = reply
-        if not src or not (src.voice or src.audio or src.video): return await edit("Реплай на голосовое. FX: бас, хелий, робот, эхо, быстро, медленно")
-        fx = (arg or "бас").lower()
-        filters = {"бас": "asetrate=44100*0.8,aresample=44100,atempo=1.25,bass=g=15", "хелий": "asetrate=44100*1.5,aresample=44100,atempo=0.667", "робот": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512", "эхо": "aecho=0.8:0.9:500:0.3", "быстро": "atempo=1.5", "медленно": "atempo=0.7"}
-        if fx not in filters: return await edit("FX: бас, хелий, робот, эхо, быстро, медленно")
-        await edit("🎛 Обрабатываю...")
-        fid = (src.voice or src.audio or src.video).file_id; src_p, out_p = tmp("fx_in.bin"), tmp("fx_out.ogg")
-        try:
-            await bot.download(fid, destination=src_p)
-            if await run_ff(["-i", src_p, "-af", filters[fx], "-c:a", "libopus", out_p]):
-                await bot.send_voice(chat_id, FSInputFile(out_p), business_connection_id=cid)
-                await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-            else: await edit("⚠️ ffmpeg не найден.")
-        except Exception as e: await edit(f"⚠️ {e}")
-        finally:
-            for f in (src_p, out_p):
                 if os.path.exists(f): os.remove(f)
     elif cmd == ".watermark":
         if not HAS_PIL: return await edit("⚠️ Pillow не установлен.")
@@ -1378,7 +1278,9 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
                 im = Image.open(src_p).convert("RGB"); d = ImageDraw.Draw(im)
                 size = max(20, im.width // 15)
                 try: font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-                except Exception: font = ImageFont.load_default()
+                except Exception:
+                    try: font = ImageFont.load_default(size=size)
+                    except Exception: font = ImageFont.load_default()
                 bb = d.textbbox((0, 0), wm, font=font); x = im.width - (bb[2] - bb[0]) - 20; y = im.height - (bb[3] - bb[1]) - 20
                 d.text((x + 2, y + 2), wm, font=font, fill=(0, 0, 0)); d.text((x, y), wm, font=font, fill=(255, 255, 255)); im.save(out_p, quality=92)
             await asyncio.to_thread(draw)
@@ -1416,7 +1318,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             if ok:
                 await bot.send_video_note(chat_id, FSInputFile(out_p), business_connection_id=cid)
                 await bot.delete_business_messages(business_connection_id=cid, message_ids=[message.message_id])
-            else: await edit("⚠️ ffmpeg не найден.")
+            else: await edit(f"⚠️ {html.escape(run_ff.err)}")
         except Exception as e: await edit(f"⚠️ {e}")
         finally:
             for f in (src_p, out_p):
@@ -1614,7 +1516,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         now = time.strftime("%H:%M:%S", time.gmtime()); date = time.strftime("%d.%m.%Y", time.gmtime())
         await edit(f"🕒 <b>Сейчас (UTC):</b>\n{date} | {now}")
 
-    elif await extras.handle(cmd, arg, message, cid, chat_id, owner_id, owner_chat_id, edit): pass
+    elif await extras.handle(cmd, arg, message, cid, chat_id, owner_id, owner_chat_id, edit) or await pack.handle(cmd, arg, message, cid, chat_id, owner_id, owner_chat_id, edit): pass
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
 # ==================== ВИКТОРИНА (ОТВЕТ) ====================
@@ -1857,6 +1759,7 @@ async def main():
     await db_init(); await set_commands()
     extras.setup(dp, bot, ADMIN_ID, fetchrow, fetchall, execute, get_set, set_set, ai_text)
     asyncio.create_task(extras.reminder_loop())
+    pack.setup(bot=bot, ai=ai_text, http_json=http_json, run_ff=run_ff, tmp=tmp)
     asyncio.create_task(daily_sub_decrement()); asyncio.create_task(cleanup_old_messages()); asyncio.create_task(cleanup_old_games())
     await start_web(); await bot.delete_webhook(drop_pending_updates=True)
     log.info("Vox запущен. Все системы активны.")

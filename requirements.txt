@@ -1,6 +1,7 @@
-aiogram>=3.15
+aiogram>=3.7
 aiohttp
 asyncpg
 pillow
-yt-dlp
 gTTS
+yt-dlp
+imageio-ffmpeg
