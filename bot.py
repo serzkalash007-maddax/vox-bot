@@ -2,6 +2,7 @@
 # VOX BOT — Render + Supabase + UptimeRobot
 # aiogram 3, PostgreSQL asyncpg, DeepSeek AI
 # Trial 24h, быстрый доступ, профиль, админка, игры на двоих
+# + Vox Mini App (miniapp.py / miniapp.html)
 # ============================================================
 
 import asyncio
@@ -18,6 +19,7 @@ import time
 import urllib.parse
 import uuid
 import base64
+import miniapp
 
 import aiohttp
 import asyncpg
@@ -27,7 +29,7 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery,
     BotCommand, BusinessConnection, BusinessMessagesDeleted,
-    LabeledPrice, PreCheckoutQuery, FSInputFile, URLInputFile,
+    LabeledPrice, PreCheckoutQuery, FSInputFile, URLInputFile, WebAppInfo, MenuButtonWebApp,
 )
 from aiogram.enums import DiceEmoji, ParseMode, ChatAction
 from aiogram.client.default import DefaultBotProperties
@@ -64,6 +66,7 @@ PORT = int(os.getenv("PORT", "10000"))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "VoxHelper_bot").replace("@", "").strip()
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "@fluckwh_666").strip()
 BANNER_URL = os.getenv("BANNER_URL", "").strip().strip('"').strip("'")
+APP_URL = os.getenv("APP_URL", "").strip().strip('"').strip("'").rstrip("/")
 
 REQUIRE_SUB = True
 TRIAL_DAYS = 1
@@ -83,6 +86,7 @@ PLANS = {
 print(f"[CHECK] BOT_TOKEN длина={len(BOT_TOKEN)}, двоеточие={':' in BOT_TOKEN}")
 print(f"[CHECK] DATABASE_URL есть={bool(DATABASE_URL)}, начало={DATABASE_URL[:15]!r}")
 print(f"[CHECK] DEEPSEEK_API_KEY есть={bool(DEEPSEEK_API_KEY)}")
+print(f"[CHECK] APP_URL={APP_URL!r}")
 
 if not BOT_TOKEN:
     raise RuntimeError("Нет BOT_TOKEN в Environment")
@@ -198,6 +202,9 @@ async def db_init():
                 await c.execute(m)
             except Exception as e:
                 log.warning("migration skipped: %s", e)
+
+    async with pool.acquire() as c:
+        await miniapp.init_db(c)
 
     log.info("Database connected OK")
 
@@ -328,6 +335,11 @@ async def set_commands():
         BotCommand(command="buy", description="💎 Купить подписку"),
         BotCommand(command="admin", description="🛠 Админ-панель"),
     ])
+    if APP_URL:
+        try:
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app")))
+        except Exception as e:
+            log.warning("menu button: %s", e)
 
 def copy_username_button():
     if CopyTextButton:
@@ -336,6 +348,7 @@ def copy_username_button():
 
 def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
+        *([[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
         [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
         [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
@@ -1224,7 +1237,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
     elif cmd == ".language":
         if arg.lower() in ("off", "выкл", ""): await set_set(cid, chat_id, "language", ""); await edit("🌐 Автоперевод выключен")
         else: await set_set(cid, chat_id, "language", arg.lower()[:5]); await edit(f"🌐 Автоперевод: <b>{html.escape(arg.lower())}</b>")
-    
+
     # ==================== ИГРЫ ====================
     elif cmd == ".slots":
         try:
@@ -1464,7 +1477,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
             await bot.delete_business_messages(business_connection_id=cid, message_ids=ids)
             await execute("DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])", chat_id, ids)
         except Exception as e: await edit(f"⚠️ {e}")
-    
+
     # ==================== НОВЫЕ УТИЛИТЫ ====================
     elif cmd == ".tr":
         if not arg: return await edit("Формат: .tr [язык] текст (например: .tr en Привет)")
@@ -1546,7 +1559,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
     elif cmd == ".now":
         now = time.strftime("%H:%M:%S", time.gmtime()); date = time.strftime("%d.%m.%Y", time.gmtime())
         await edit(f"🕒 <b>Сейчас (UTC):</b>\n{date} | {now}")
-    
+
     else: await edit(f"❓ Неизвестная команда <code>{html.escape(cmd)}</code>. Напиши <code>.help</code>")
 
 # ==================== ОБРАБОТЧИК ВИКТОРИНЫ ====================
@@ -1594,6 +1607,10 @@ async def on_edited(event: types.Message):
         if event.from_user.username: sender = f"@{html.escape(event.from_user.username)} ({html.escape(event.from_user.first_name or '')})"
         else: sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
     else: sender = "Неизвестный пользователь"
+    u = event.from_user
+    await miniapp.log_event(execute, owner_id, event.chat.id, u.id if u else 0,
+        f"@{u.username}" if u and u.username else f"ID {u.id if u else 0}",
+        "edited", old_text, new_text)
     try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>")
     except Exception as e: log.warning("edit notify: %s", e)
     await execute("UPDATE messages SET text=$1 WHERE message_id=$2 AND chat_id=$3", new_text, event.message_id, event.chat.id)
@@ -1609,6 +1626,9 @@ async def on_deleted(event: BusinessMessagesDeleted):
         sender = f"@{html.escape(row['username'])}" if row["username"] else f"ID: <code>{row['user_id']}</code>"
         header = f"🗑 <b>Сообщение удалено</b>\n👤 {sender}\n"
         safe_text = html.escape(row["text"]) if row["text"] else ""; media_type = row["media_type"]; media_file_id = row["media_file_id"]
+        await miniapp.log_event(execute, owner_id, event.chat.id, row["user_id"],
+            f"@{row['username']}" if row["username"] else f"ID {row['user_id']}",
+            "deleted", row["text"], None, media_type, media_file_id)
         try:
             if not media_type:
                 if safe_text: await bot.send_message(owner_chat_id, header + f"\n<blockquote>{safe_text[:3500]}</blockquote>")
@@ -1668,6 +1688,7 @@ async def health(request):
 
 async def start_web():
     app = web.Application(); app.router.add_get("/", health); app.router.add_get("/health", health)
+    miniapp.register(app, bot, BOT_TOKEN, fetchrow, fetchall, sub_ok, BOT_USERNAME)
     runner = web.AppRunner(app); await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT); await site.start()
     log.info("Web server on port %s", PORT)
