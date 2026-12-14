@@ -1,94 +1,491 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Vox</title>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>VOX // CYBER ARCHIVE</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#888);--sec:var(--tg-theme-secondary-bg-color,#f1f1f4);--btn:var(--tg-theme-button-color,#2f80ed);--bt:var(--tg-theme-button-text-color,#fff)}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);font:15px system-ui,-apple-system,sans-serif;padding:12px 12px 84px}
-h1{font-size:20px;margin:4px 0 10px}h3,h4{margin:8px 0}
-#bar input{width:100%;padding:10px 12px;border:0;border-radius:12px;background:var(--sec);color:var(--tx);font-size:15px;outline:0}
-#chips{display:flex;gap:6px;overflow-x:auto;margin:8px 0}
-.chip{padding:6px 12px;border-radius:99px;background:var(--sec);white-space:nowrap;font-size:13px}
-.chip.on{background:var(--btn);color:var(--bt)}
-.card{background:var(--sec);border-radius:14px;padding:12px;margin:10px 0;overflow:hidden}
-.h{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px}.h span{color:var(--hint);font-size:12px}
-.card p{margin:6px 0 0;white-space:pre-wrap;word-break:break-word}
-.card img,.card video{width:100%;max-height:420px;object-fit:contain;border-radius:10px;background:#0002}
-.card video.round{width:220px;height:220px;border-radius:50%;object-fit:cover;display:block;margin:auto}
-audio{width:100%}
-.old{color:var(--hint);text-decoration:line-through;white-space:pre-wrap;word-break:break-word}
-.new{margin-top:6px;white-space:pre-wrap;word-break:break-word}
-.empty{text-align:center;color:var(--hint);padding:48px 0;line-height:1.6}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.st{background:var(--sec);border-radius:14px;padding:12px;text-align:center;font-size:12px;color:var(--hint)}
-.st b{display:block;font-size:24px;color:var(--tx)}
-.bars{display:flex;gap:6px;align-items:flex-end;height:110px;background:var(--sec);border-radius:14px;padding:10px}
-.bars div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
-.bars i{display:block;width:100%;background:var(--btn);border-radius:6px 6px 0 0;min-height:2px}
-.bars small{color:var(--hint);font-size:11px;margin-top:4px}
-.row{display:flex;justify-content:space-between;padding:8px 0}
-.mono{font-family:monospace;font-size:12px;word-break:break-all;color:var(--hint)}
-button{border:0;border-radius:10px;padding:10px 14px;background:var(--btn);color:var(--bt);font-size:14px;margin:4px 4px 0 0}
-nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--bg);border-top:1px solid #8883;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px))}
-nav a{flex:1;text-align:center;padding:6px 0;font-size:11px;color:var(--hint)}
-nav a span{display:block;font-size:20px}nav a.on{color:var(--btn)}
-</style></head><body>
-<h1>📱 Vox</h1>
-<div id="bar"><input id="q" placeholder="🔎 Поиск по сообщениям и людям"></div>
-<div id="chips"></div>
-<div id="v"><div class="empty">Загрузка…</div></div>
-<nav id="nav"></nav>
-<script>
-const tg=Telegram.WebApp;tg.ready();tg.expand();
-const A=encodeURIComponent(tg.initData),$=s=>document.querySelector(s);
-const esc=s=>(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let D=null,tab='del',flt='all',q='';
-const TABS=[['del','🗑','Удалённые'],['edit','✏️','Правки'],['stats','📊','Статистика'],['me','👤','Профиль']];
-const CH=[['all','Все'],['photo','🖼 Фото'],['video','🎬 Видео'],['voice','🎙 Голос'],['text','💬 Текст']];
-const U=id=>`/api/media?auth=${A}&id=${id}`;
-function fail(e){e.outerHTML='<div class="old">⚠️ Файл не загрузился: он больше 20 МБ или устарел. Он сохранён в чате с ботом.</div>'}
-function del(id){tg.showConfirm('Удалить из архива?',async ok=>{if(!ok)return;const r=await fetch(`/api/delete?auth=${A}&id=${id}`,{method:'POST'});if(r.ok){D.items=D.items.filter(x=>x.id!=id);render()}})}
-function clearAll(){tg.showConfirm('Удалить ВЕСЬ архив? Это нельзя отменить.',async ok=>{if(!ok)return;await fetch(`/api/delete?auth=${A}&id=all`,{method:'POST'});D.items=[];D.stats={deleted:0,edited:0,media:0,days:{},top:[]};render()})}
-function media(i){const t=i.media_type;if(!t)return'';
- if(t=='photo'||t=='sticker')return`<img loading="lazy" src="${U(i.id)}" onerror="fail(this)">`;
- if(t=='video')return`<video controls preload="none" playsinline src="${U(i.id)}" onerror="fail(this)"></video>`;
- if(t=='video_note')return`<video class="round" controls preload="none" playsinline src="${U(i.id)}" onerror="fail(this)"></video>`;
- if(t=='voice'||t=='audio')return`<audio controls preload="none" src="${U(i.id)}" onerror="fail(this)"></audio>`;
- return`<a href="${U(i.id)}" target="_blank">📎 Скачать файл</a>`}
-function card(i){
- const d=new Date(i.ts*1000).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
- const body=i.kind=='edited'?`<div class="old">${esc(i.text)}</div><div class="new">${esc(i.new_text)}</div>`
-  :`${media(i)}${i.text?`<p>${esc(i.text)}</p>`:''}`;
- return`<div class="card"><div class="h"><b>${esc(i.name)}</b><span>${d} <a onclick="del(${i.id})" style="cursor:pointer">🗑</a></span></div>${body}</div>`}
-function list(kind){
- let a=D.items.filter(i=>i.kind==kind);
- if(kind=='deleted'&&flt!='all')a=a.filter(i=>flt=='text'?!i.media_type:(i.media_type==flt||(flt=='voice'&&i.media_type=='audio')));
- if(q)a=a.filter(i=>((i.text||'')+(i.new_text||'')+i.name).toLowerCase().includes(q));
- return a.length?a.map(card).join(''):'<div class="empty">Пока пусто 🕊</div>'}
-function stats(){const s=D.stats,n=Math.floor(Date.now()/864e5),days=[];
- for(let k=6;k>=0;k--)days.push([n-k,s.days[n-k]||0]);
- const mx=Math.max(1,...days.map(x=>x[1]));
- return`<div class="grid"><div class="st"><b>${s.deleted}</b>удалено</div><div class="st"><b>${s.edited}</b>изменено</div><div class="st"><b>${s.media}</b>медиа</div></div>
- <h4>За 7 дней</h4><div class="bars">${days.map(([d,c])=>`<div><i style="height:${c/mx*85}%"></i><small>${new Date(d*864e5).getUTCDate()}</small></div>`).join('')}</div>
- <h4>Кто чаще удаляет</h4><div class="card">${s.top.map(t=>`<div class="row"><span>${esc(t.name)}</span><b>${t.c}</b></div>`).join('')||'<div class="empty">—</div>'}</div>`}
-function prof(){const l=`https://t.me/${D.bot}?start=${D.uid}`;
- return`<div class="card"><h3>👤 ${esc(D.name)}</h3>
- <div class="row"><span>Подписка</span><b>${D.days>=36500?'♾️ навсегда':D.days+' дн.'}</b></div>
- <div class="row"><span>Баланс</span><b>${D.stars} ⭐</b></div></div>
- <div class="card"><b>🤝 Реферальная ссылка</b><p class="mono">${l}</p>
- <button onclick="navigator.clipboard.writeText('${l}');tg.HapticFeedback.notificationOccurred('success');tg.showAlert('Скопировано!')">Скопировать</button>
- <button onclick="tg.openTelegramLink('https://t.me/${D.bot}')">Продлить в боте</button> <button style="background:#d33" onclick="clearAll()">🗑 Очистить архив</button></div>`}
-function render(){
- const lst=tab=='del'||tab=='edit';
- $('#bar').style.display=lst?'block':'none';
- $('#chips').style.display=tab=='del'?'flex':'none';
- $('#chips').innerHTML=CH.map(([k,t])=>`<div class="chip ${flt==k?'on':''}" onclick="flt='${k}';render()">${t}</div>`).join('');
- $('#nav').innerHTML=TABS.map(([k,i,t])=>`<a class="${tab==k?'on':''}" onclick="tab='${k}';tg.HapticFeedback.impactOccurred('light');render();scrollTo(0,0)"><span>${i}</span>${t}</a>`).join('');
- $('#v').innerHTML=(lst&&!D.ok)?'<div class="empty">🔒 Подписка закончилась<br>Продли в боте: /buy</div>'
-  :tab=='del'?list('deleted'):tab=='edit'?list('edited'):tab=='stats'?stats():prof()}
-$('#q').oninput=e=>{q=e.target.value.toLowerCase();render()};
-fetch(`/api/data?auth=${A}`).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{D=d;render()})
- .catch(()=>{$('#v').innerHTML='<div class="empty">Открой приложение через бота 🙂</div>'});
-</script></body></html>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&family=JetBrains+Mono:wght@400;600&family=Inter:wght@400;500;600;700&display=swap');
+
+  :root {
+    --bg: #07070d;
+    --bg-card: rgba(16, 18, 30, 0.68);
+    --bg-card-hover: rgba(24, 27, 46, 0.85);
+    --cyan: #00f3ff;
+    --purple: #bc13fe;
+    --pink: #ff2a6d;
+    --green: #05ffa1;
+    --tx: #eef2ff;
+    --hint: #7a85a8;
+    --border: rgba(0, 243, 255, 0.18);
+    --glow-cyan: 0 0 16px rgba(0, 243, 255, 0.35);
+    --glow-purple: 0 0 18px rgba(188, 19, 254, 0.35);
+    --glow-pink: 0 0 16px rgba(255, 42, 109, 0.35);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    color: var(--tx);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    padding: 14px 14px 96px;
+    min-height: 100vh;
+    overflow-x: hidden;
+    position: relative;
+  }
+
+  /* ==================== ФОН И ЛОГОТИП НА ЗАДНЕМ ПЛАНЕ ==================== */
+  .cyber-bg {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 0%, #13112b 0%, #07070d 65%);
+  }
+
+  /* Кибер-сетка */
+  .cyber-grid {
+    position: absolute;
+    inset: -50%;
+    background-image:
+      linear-gradient(rgba(0, 243, 255, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(188, 19, 254, 0.05) 1px, transparent 1px);
+    background-size: 36px 36px;
+    transform: perspective(500px) rotateX(45deg);
+    animation: gridMove 18s linear infinite;
+  }
+
+  @keyframes gridMove {
+    0% { transform: perspective(500px) rotateX(45deg) translateY(0); }
+    100% { transform: perspective(500px) rotateX(45deg) translateY(36px); }
+  }
+
+  /* Неоновые пятна */
+  .orb {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(75px);
+    opacity: 0.35;
+    animation: floatOrb 10s ease-in-out infinite alternate;
+  }
+  .orb-1 {
+    width: 240px; height: 240px;
+    background: var(--purple);
+    top: -40px; left: -60px;
+  }
+  .orb-2 {
+    width: 260px; height: 260px;
+    background: var(--cyan);
+    bottom: 10%; right: -80px;
+    animation-delay: -5s;
+  }
+
+  @keyframes floatOrb {
+    0% { transform: translate(0, 0) scale(1); }
+    100% { transform: translate(25px, 35px) scale(1.15); }
+  }
+
+  /* Водяной знак логотипа VOX по центру фона */
+  .bg-watermark {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 270px;
+    height: 270px;
+    opacity: 0.14;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    animation: pulseLogo 5s ease-in-out infinite;
+  }
+
+  .bg-watermark svg {
+    width: 190px;
+    height: 190px;
+    filter: drop-shadow(0 0 22px var(--cyan)) drop-shadow(0 0 35px var(--purple));
+  }
+
+  .bg-watermark span {
+    font-family: 'Orbitron', sans-serif;
+    font-weight: 800;
+    font-size: 34px;
+    letter-spacing: 10px;
+    margin-top: 8px;
+    background: linear-gradient(90deg, var(--cyan), var(--purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  @keyframes pulseLogo {
+    0%, 100% { opacity: 0.11; transform: translate(-50%, -50%) scale(0.98); }
+    50% { opacity: 0.20; transform: translate(-50%, -50%) scale(1.03); }
+  }
+
+  /* ==================== ШАПКА ==================== */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, rgba(0, 243, 255, 0.15), rgba(188, 19, 254, 0.2));
+    border: 1px solid var(--cyan);
+    box-shadow: var(--glow-cyan);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  h1 {
+    font-family: 'Orbitron', sans-serif;
+    font-size: 20px;
+    font-weight: 800;
+    margin: 0;
+    letter-spacing: 2px;
+    background: linear-gradient(90deg, #fff, var(--cyan), var(--purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: 0 0 20px rgba(0, 243, 255, 0.3);
+  }
+
+  .status-pill {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 99px;
+    background: rgba(5, 255, 161, 0.1);
+    border: 1px solid rgba(5, 255, 161, 0.4);
+    color: var(--green);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .status-pill::before {
+    content: '';
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 8px var(--green);
+    animation: blink 1.5s infinite;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  /* ==================== ПОИСК И ФИЛЬТРЫ ==================== */
+  #bar {
+    position: relative;
+    margin-bottom: 10px;
+  }
+
+  #bar input {
+    width: 100%;
+    padding: 12px 14px 12px 38px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: rgba(13, 15, 26, 0.78);
+    backdrop-filter: blur(12px);
+    color: var(--tx);
+    font-size: 14px;
+    outline: none;
+    transition: all 0.25s ease;
+  }
+
+  #bar input::placeholder { color: var(--hint); }
+
+  #bar input:focus {
+    border-color: var(--cyan);
+    box-shadow: var(--glow-cyan), inset 0 0 10px rgba(0, 243, 255, 0.08);
+    background: rgba(18, 21, 38, 0.92);
+  }
+
+  #bar::before {
+    content: '⌕';
+    position: absolute;
+    left: 13px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 18px;
+    color: var(--cyan);
+    pointer-events: none;
+  }
+
+  #chips {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    margin-bottom: 10px;
+    scrollbar-width: none;
+  }
+  #chips::-webkit-scrollbar { display: none; }
+
+  .chip {
+    position: relative;
+    overflow: hidden;
+    padding: 7px 14px;
+    border-radius: 12px;
+    background: var(--bg-card);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--hint);
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s, box-shadow 0.2s, color 0.2s;
+  }
+
+  .chip:active {
+    transform: scale(0.92);
+  }
+
+  .chip.on {
+    background: linear-gradient(135deg, rgba(0, 243, 255, 0.2), rgba(188, 19, 254, 0.22));
+    border-color: var(--cyan);
+    color: #fff;
+    box-shadow: var(--glow-cyan);
+  }
+
+  /* ==================== КАРТОЧКИ ==================== */
+  .card {
+    position: relative;
+    background: var(--bg-card);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px;
+    margin: 12px 0;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    animation: cardIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+    transition: transform 0.18s ease, border-color 0.2s ease;
+  }
+
+  /* Неоновая полоска сбоку карточки */
+  .card::before {
+    content: '';
+    position: absolute;
+    left: 0; top: 12px; bottom: 12px;
+    width: 3px;
+    border-radius: 0 4px 4px 0;
+    background: var(--cyan);
+    box-shadow: 0 0 10px var(--cyan);
+  }
+  .card.kind-deleted::before {
+    background: var(--pink);
+    box-shadow: 0 0 10px var(--pink);
+  }
+  .card.kind-edited::before {
+    background: var(--cyan);
+    box-shadow: 0 0 10px var(--cyan);
+  }
+
+  @keyframes cardIn {
+    from { opacity: 0; transform: translateY(14px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  .h {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .h b {
+    color: var(--cyan);
+    font-size: 14px;
+    letter-spacing: 0.3px;
+  }
+
+  .h span {
+    font-family: 'JetBrains Mono', monospace;
+    color: var(--hint);
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .del-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(255, 42, 109, 0.12);
+    border: 1px solid rgba(255, 42, 109, 0.35);
+    color: var(--pink);
+    cursor: pointer;
+    transition: transform 0.14s ease, background 0.2s, box-shadow 0.2s;
+  }
+  .del-btn:active {
+    transform: scale(0.84);
+    background: rgba(255, 42, 109, 0.3);
+    box-shadow: var(--glow-pink);
+  }
+
+  .card p {
+    margin: 6px 0 0;
+    line-height: 1.48;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .card img, .card video {
+    width: 100%;
+    max-height: 400px;
+    object-fit: contain;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(0, 0, 0, 0.35);
+    margin-top: 4px;
+  }
+
+  .card video.round {
+    width: 210px;
+    height: 210px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    margin: 6px auto;
+    border: 2px solid var(--cyan);
+    box-shadow: var(--glow-cyan);
+  }
+
+  audio {
+    width: 100%;
+    height: 40px;
+    margin-top: 4px;
+    border-radius: 10px;
+    filter: invert(0.9) hue-rotate(155deg);
+  }
+
+  .old {
+    color: #ff759f;
+    background: rgba(255, 42, 109, 0.08);
+    border-left: 2px solid var(--pink);
+    padding: 6px 10px;
+    border-radius: 6px;
+    text-decoration: line-through;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 13px;
+  }
+
+  .new {
+    margin-top: 8px;
+    color: #b8ffea;
+    background: rgba(5, 255, 161, 0.08);
+    border-left: 2px solid var(--green);
+    padding: 6px 10px;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .empty {
+    text-align: center;
+    color: var(--hint);
+    padding: 56px 16px;
+    line-height: 1.6;
+    font-size: 14px;
+  }
+
+  /* ==================== СТАТИСТИКА ==================== */
+  h3, h4 {
+    font-family: 'Orbitron', sans-serif;
+    letter-spacing: 1px;
+    margin: 14px 0 8px;
+    color: #fff;
+    font-size: 14px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 6px;
+  }
+
+  .st {
+    background: var(--bg-card);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px 8px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--hint);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    animation: cardIn 0.35s ease both;
+  }
+
+  .st b {
+    display: block;
+    font-family: 'Orbitron', sans-serif;
+    font-size: 22px;
+    margin-bottom: 4px;
+    background: linear-gradient(135deg, var(--cyan), var(--purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .bars {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+    height: 130px;
+    background: var(--bg-card);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 12px 10px;
+  }
+
+  .bars div {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+  }
+
+  .bars i {
+    display: block;
+    width: 100%;
+    max-width: 24px;
+    background: linear-gradient(180deg, var(--cyan) 0%, var(--purple) 100%);
+    box-shadow: 0 0 12px rgba(0, 243, 255, 0.4);
+    border-radius: 6px 6px 2px 2px;
+    min-height: 4px;
+    transition: height 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .bars small {
+    font-family: 'JetBrains Mono', monospace;
+    color:
