@@ -4,9 +4,22 @@
 <title>Vox</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#888);--sec:var(--tg-theme-secondary-bg-color,#f1f1f4);--btn:var(--tg-theme-button-color,#2f80ed);--bt:var(--tg-theme-button-text-color,#fff)}
+:root{--bg:#090d1c;--tx:#f5f6ff;--hint:#a9b0cf;--sec:#19213d;--btn:#8875ff;--bt:#fff}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);font:15px system-ui,-apple-system,sans-serif;padding:12px 12px 84px}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 12% 0%,rgba(119,91,255,.32),transparent 42%),radial-gradient(ellipse at 95% 22%,rgba(35,198,220,.2),transparent 38%),radial-gradient(ellipse at 50% 100%,rgba(219,91,185,.16),transparent 45%),linear-gradient(145deg,#080c1b 0%,#111832 52%,#0b1022 100%);background-attachment:fixed;color:var(--tx);font:15px system-ui,-apple-system,sans-serif;padding:16px 14px 92px;position:relative;overflow-x:hidden}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.2;background-image:radial-gradient(#fff .65px,transparent .65px);background-size:23px 23px;mask-image:linear-gradient(to bottom,black,transparent 85%);z-index:-1}
+h1{font-size:25px;letter-spacing:-.7px;margin:8px 0 16px;text-shadow:0 4px 24px #8875ff66}
+#bar input{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.12)!important;backdrop-filter:blur(16px);box-shadow:0 8px 28px #0002}
+.chip{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.08)}
+.chip.on{box-shadow:0 5px 18px #8875ff55}
+.card{background:linear-gradient(145deg,rgba(34,42,76,.9),rgba(18,25,49,.88));border:1px solid rgba(255,255,255,.09);box-shadow:0 12px 34px rgba(0,0,0,.22);backdrop-filter:blur(18px);border-radius:19px;padding:15px}
+.st{background:rgba(255,255,255,.075);border:1px solid rgba(255,255,255,.07);border-radius:17px}
+.bars{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);border-radius:17px}
+button{background:linear-gradient(135deg,#8875ff,#5e8cff);box-shadow:0 5px 16px #7168ff44;font-weight:650}
+nav{background:rgba(10,15,34,.9);backdrop-filter:blur(22px);border-top:1px solid rgba(255,255,255,.12);box-shadow:0 -8px 30px #0002}
+nav a.on{color:#a99cff}
+.empty{color:#b4bad6}
+
 h1{font-size:20px;margin:4px 0 10px}h3,h4{margin:8px 0}
 #bar input{width:100%;padding:10px 12px;border:0;border-radius:12px;background:var(--sec);color:var(--tx);font-size:15px;outline:0}
 #chips{display:flex;gap:6px;overflow-x:auto;margin:8px 0}

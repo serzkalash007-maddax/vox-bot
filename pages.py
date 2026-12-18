@@ -66,10 +66,10 @@ CMD_PAGES = {
 <code>.slots</code> · <code>.casino</code> — слот-машина
 <code>.roulette</code> — русская рулетка
 <code>.darts</code> · <code>.bowling</code> · <code>.football</code> · <code>.basket</code> — спортивные мини-игры
-<code>.flip</code> — орёл/решка
-<code>.wyr</code> — «что выберешь?» · <code>.riddle</code> — загадка
+<code>.flip</code> — орёл/решка · <code>.coin</code> — монетка\n<code>.number 1 100</code> — случайное число
+<code>.wyr</code> — дилемма дня · <code>.riddle</code> — загадка
 <code>.8ball</code> — шар предсказаний
-<code>.choose а | б</code> — выбор за тебя""",
+<code>.choose а | б | в | ...</code> — выбор из 2–30 вариантов\n<code>.coin</code> — орёл или решка\n<code>.number 1 100</code> — случайное число\n<code>.dicebattle</code> — дуэль кубиков с Vox""",
 
     "voice": """<b>🎙 Голос</b>
 

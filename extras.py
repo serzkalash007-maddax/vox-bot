@@ -14,9 +14,13 @@ log = logging.getLogger("vox")
 D = {}
 
 EXTRA_PAGE = (
-    "<b>✨ Новое</b>\n\n"
-    "<code>.8ball вопрос</code> — магический шар\n"
-    "<code>.choose пицца | суши | бургер</code> — выбор за тебя\n"
+    "<b>✨ Новое</b>\\n\\n"
+    "<code>.8ball вопрос</code> — магический шар\\n"
+    "<code>.choose вариант 1 | вариант 2 | ...</code> — выбор из 2–30 вариантов\\n"
+    "<code>.wyr</code> — дилемма дня\\n"
+    "<code>.coin</code> — орёл или решка\\n"
+    "<code>.number 1 100</code> — случайное число\\n"
+    "<code>.dicebattle</code> — дуэль кубиков с Vox\\n"
     "<code>.ship</code> — совместимость (реплаем)\n"
     "<code>.rate что-то</code> — оценка от 0 до 10\n"
     "<code>.joke</code> / <code>.fact</code> — шутка / факт от AI\n"
@@ -167,7 +171,7 @@ async def on_partner(message, cid, owner_id, text):
 
 
 # ---------------- Business-команды ----------------
-HANDLED = {".8ball", ".choose", ".ship", ".rate", ".joke", ".fact", ".roast", ".compliment", ".horo", ".summary",
+HANDLED = {".8ball", ".choose", ".wyr", ".coin", ".number", ".dicebattle", ".ship", ".rate", ".joke", ".fact", ".roast", ".compliment", ".horo", ".summary",
            ".remind", ".note", ".afk", ".guess", ".mock", ".clap", ".spoiler", ".activity", ".words"}
 
 
@@ -193,9 +197,68 @@ async def handle(cmd, arg, message, cid, chat_id, owner_id, owner_chat_id, edit)
         if not arg: await edit("🎱 Формат: .8ball вопрос")
         else: await edit(f"🎱 <i>{esc(arg)}</i>\n\n<b>{random.choice(BALL)}</b>")
     elif cmd == ".choose":
-        opts = [x.strip() for x in re.split(r"\||\s+или\s+", arg) if x.strip()]
-        if len(opts) < 2: await edit("🤷 Формат: .choose пицца | суши | бургер")
-        else: await edit(f"🤷 Выбираю...\n\n👉 <b>{esc(random.choice(opts))}</b>")
+        # Поддержка |, «или», запятых и переносов строк; до 30 непустых вариантов.
+        raw = re.sub(r"(?i)\s+или\s+", "|", arg or "")
+        opts = [x.strip(" \t\r\n•-") for x in re.split(r"[|,;\n]+", raw) if x.strip(" \t\r\n•-")]
+        # Убираем дубликаты без учёта регистра, сохраняя исходный порядок.
+        unique = list(dict((x.casefold(), x) for x in opts).values())[:30]
+        if len(unique) < 2:
+            await edit("🤷 <b>Выбери за меня!</b>\nФормат: <code>.choose пицца | суши | бургер | паста</code>\nМожно указать до 30 вариантов через |, запятую или с новой строки.")
+        else:
+            winner = random.choice(unique)
+            listing = "\n".join(f"▫️ {esc(x[:100])}" for x in unique)
+            await edit(f"🎲 <b>Vox выбирает</b>\n\n{listing}\n\n✨ Выпал вариант:\n👉 <b>{esc(winner[:180])}</b>") 
+    elif cmd == ".wyr":
+        dilemmas = [
+            ("Всегда говорить только правду", "Всегда слышать чужие мысли"),
+            ("Получить 10 миллионов сейчас", "Получать по 100 тысяч каждый месяц"),
+            ("Уметь телепортироваться", "Уметь останавливать время"),
+            ("Жить без музыки", "Жить без фильмов и сериалов"),
+            ("Вернуться в прошлое на один день", "Увидеть один день своего будущего"),
+            ("Быть самым умным в мире", "Быть самым счастливым в мире"),
+            ("Никогда не спать", "Никогда не уставать"),
+            ("Путешествовать бесплатно", "Есть бесплатно в любом ресторане"),
+            ("Потерять все старые фото", "Забыть все пароли"),
+            ("Всегда опаздывать на 10 минут", "Всегда приходить на час раньше"),
+            ("Жить у моря", "Жить в горах"),
+            ("Читать мысли животных", "Разговаривать на всех языках"),
+            ("Иметь идеальную память", "Уметь забывать любой плохой момент"),
+            ("Стать знаменитым на весь мир", "Быть очень богатым, но неизвестным"),
+            ("Один год без телефона", "Один год без сладкого"),
+            ("Получить ответ на любой вопрос", "Исполнить любое одно желание"),
+            ("Всегда выигрывать в спорте", "Всегда выигрывать в настольных играх"),
+            ("Провести ночь в заброшенном отеле", "Провести ночь в лесу без связи"),
+            ("Иметь личного повара", "Иметь личного водителя"),
+            ("Каждый день менять город", "Каждый день менять профессию"),
+            ("Уметь летать, но только метр над землёй", "Стать невидимым, но только на 5 минут"),
+            ("Никогда не пользоваться соцсетями", "Никогда не смотреть YouTube"),
+            ("Знать дату своей смерти", "Знать причину своей смерти"),
+            ("Быть героем фильма ужасов", "Быть героем фильма-катастрофы"),
+            ("Всегда иметь идеальную погоду", "Всегда иметь идеальное настроение"),
+        ]
+        a, b = random.choice(dilemmas)
+        await edit(f"⚖️ <b>ЧТО ВЫБЕРЕШЬ?</b>\n\n🅰️ {esc(a)}\n\nили\n\n🅱️ {esc(b)}\n\n<i>Напиши в ответ А или Б и объясни свой выбор 👀</i>")
+    elif cmd == ".coin":
+        side = random.choice(["Орёл 🦅", "Решка 🪙"])
+        await edit(f"🪙 <b>Подбрасываю монетку...</b>\n\n✨ Выпало: <b>{side}</b>")
+    elif cmd == ".number":
+        nums = [int(x) for x in re.findall(r"-?\d+", arg or "")]
+        if len(nums) < 2:
+            await edit("🎯 Формат: <code>.number 1 100</code>")
+        else:
+            lo, hi = sorted(nums[:2])
+            if hi-lo > 10**9: hi = lo + 10**9
+            await edit(f"🎯 Случайное число: <b>{random.randint(lo, hi)}</b>")
+    elif cmd == ".dicebattle":
+        player = random.randint(1, 6)
+        vox = random.randint(1, 6)
+        if player > vox:
+            result = "🏆 Ты победил Vox!"
+        elif player < vox:
+            result = "🤖 Vox победил. Реванш?"
+        else:
+            result = "🤝 Ничья! Бросайте ещё раз."
+        await edit(f"🎲 <b>ДУЭЛЬ КУБИКОВ</b>\\n\\nТвой бросок: <b>{player}</b> 🎯\\nБросок Vox: <b>{vox}</b> 🤖\\n\\n<b>{result}</b>")
     elif cmd == ".ship":
         if not reply or not reply.from_user: return await edit("💘 Ответь командой .ship на сообщение человека") or True
         a, b = owner_id, reply.from_user.id

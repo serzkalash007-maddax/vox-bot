@@ -65,7 +65,7 @@ except Exception:
 
 # ==================== НАСТРОЙКИ ====================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip().strip('"').strip("'")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "1218585792"))
+ADMIN_ID = 1218585792  # Единственный владелец и администратор
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip().strip('"').strip("'")
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip().strip('"').strip("'")
 PORT = int(os.getenv("PORT", "10000"))
@@ -376,8 +376,15 @@ async def set_commands():
         BotCommand(command="ask", description="🎭 Анонимные вопросы"),
         BotCommand(command="top", description="🏆 Топ приглашающих"),
         BotCommand(command="privacy", description="🔒 Приватность и данные"),
-        BotCommand(command="admin", description="🛠 Админ-панель"),
     ])
+    # Команда админки публикуется только в личном меню владельца.
+    try:
+        await bot.set_my_commands(
+            [BotCommand(command="admin", description="🛡 Панель владельца")],
+            scope=types.BotCommandScopeChat(chat_id=ADMIN_ID)
+        )
+    except Exception as e:
+        log.warning("admin command scope: %s", e)
     try: await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except Exception as e: log.warning("menu button: %s", e)
 
