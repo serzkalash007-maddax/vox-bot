@@ -142,3 +142,10 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
     app.router.add_get("/app", page)
     app.router.add_get("/api/data", data)
     app.router.add_get("/api/media", media)
+        async def banner(r):
+        name = r.match_info["name"]
+        if name not in ("vox_banner_newyear.png", "vox_banner_promo.png"):
+            raise web.HTTPNotFound()
+        return web.FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), name))
+
+    app.router.add_get("/banner/{name}", banner)
