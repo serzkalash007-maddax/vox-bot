@@ -30,7 +30,7 @@ import operator
 import aiohttp
 import asyncpg
 from aiohttp import web
-from aiogram import Bot, Dispatcher, types, F
+from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery,
@@ -103,6 +103,38 @@ log = logging.getLogger("vox")
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 pool: asyncpg.Pool = None
+
+
+class UserBanMiddleware(BaseMiddleware):
+    """Stops banned users from using Vox in private chats and callbacks."""
+
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        if user and user.id != ADMIN_ID and pool is not None:
+            try:
+                banned = await pool.fetchval(
+                    "SELECT COALESCE(banned, 0) FROM users WHERE user_id=$1",
+                    user.id,
+                )
+            except Exception:
+                # A temporary database issue must not take the whole bot offline.
+                banned = 0
+
+            if banned:
+                notice = "Доступ к Vox для твоего аккаунта ограничен. Если считаешь, что это ошибка, свяжись с поддержкой."
+                if isinstance(event, CallbackQuery):
+                    await event.answer(notice, show_alert=True)
+                elif isinstance(event, Message):
+                    await event.answer(notice)
+                return
+
+        return await handler(event, data)
+
+
+ban_middleware = UserBanMiddleware()
+dp.message.outer_middleware(ban_middleware)
+dp.callback_query.outer_middleware(ban_middleware)
+dp.business_message.outer_middleware(ban_middleware)
 
 # ==================== БАЗА ДАННЫХ ====================
 SCHEMA = """
@@ -382,7 +414,9 @@ async def set_commands():
     # Команда админки публикуется только в личном меню владельца.
     try:
         await bot.set_my_commands(
-            [BotCommand(command="admin", description="🛡 Панель владельца")],
+            [BotCommand(command="admin", description="Панель владельца"),
+             BotCommand(command="ban", description="Заблокировать пользователя"),
+             BotCommand(command="unban", description="Разблокировать пользователя")],
             scope=types.BotCommandScopeChat(chat_id=ADMIN_ID)
         )
     except Exception as e:
@@ -396,16 +430,39 @@ def copy_username_button():
     return InlineKeyboardButton(text=f"📋 @{BOT_USERNAME}", callback_data="copy_fallback")
 
 def kb_main():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        *([[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
-        [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
-        [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
-        [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
-        [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"), InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
-        [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"), InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
-        [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"), InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
-        [InlineKeyboardButton(text="🎭 Анонимные вопросы", callback_data="m_anon"), InlineKeyboardButton(text="🔒 Приватность", callback_data="m_privacy")],
+    rows = []
+    if APP_URL:
+        rows.append([
+            InlineKeyboardButton(
+                text="Открыть архив",
+                web_app=WebAppInfo(url=f"{APP_URL}/app"),
+            )
+        ])
+
+    rows.extend([
+        [InlineKeyboardButton(text="Подключить Vox", callback_data="m_connect")],
+        [
+            InlineKeyboardButton(text="Профиль", callback_data="m_profile"),
+            InlineKeyboardButton(text="Подписка", callback_data="m_sub"),
+        ],
+        [
+            InlineKeyboardButton(text="Возможности", callback_data="m_info"),
+            InlineKeyboardButton(text="Команды", callback_data="m_cmds"),
+        ],
+        [
+            InlineKeyboardButton(text="Игры", callback_data="m_games"),
+            InlineKeyboardButton(text="AI-помощник", callback_data="m_ai"),
+        ],
+        [
+            InlineKeyboardButton(text="Пригласить друга", callback_data="m_ref"),
+            InlineKeyboardButton(text="Поддержка", callback_data="m_support"),
+        ],
+        [
+            InlineKeyboardButton(text="Ежедневный бонус", callback_data="m_bonus"),
+            InlineKeyboardButton(text="Приватность", callback_data="m_privacy"),
+        ],
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def kb_back(to="m_root"):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="‹ Назад", callback_data=to)]])
@@ -491,6 +548,7 @@ async def admin_stats_text():
     today_users = (await fetchrow("SELECT COUNT(*) c FROM users WHERE joined >= $1", day_start))["c"]
     active = (await fetchrow("SELECT COUNT(*) c FROM users WHERE sub_days > 0"))["c"]
     trial = (await fetchrow("SELECT COUNT(*) c FROM users WHERE sub_days = 1"))["c"]
+    banned = (await fetchrow("SELECT COUNT(*) c FROM users WHERE banned = 1"))["c"]
     conns = (await fetchrow("SELECT COUNT(*) c FROM connections WHERE enabled = 1"))["c"]
     msgs = (await fetchrow("SELECT COUNT(*) c FROM messages"))["c"]
     pay_today = (await fetchrow("SELECT COUNT(*) c FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["c"]
@@ -510,7 +568,7 @@ async def admin_stats_text():
         f"⭐ Звёзд сегодня: <b>{stars_today}</b>\n"
         f"⭐ Звёзд всего: <b>{stars_total}</b>\n\n"
         f"🎫 Тикетов: <b>{tickets_open}</b>\n\n"
-        f"<code>/give ID дни</code>\n<code>/take ID дни</code>\n<code>/refund ID charge_id</code>\n<code>/answer ID текст</code>\n<code>/broadcast текст</code>"
+        f"<code>/give ID дни</code> — выдать дни\n<code>/take ID дни</code> — снять дни\n<code>/ban ID</code> — заблокировать\n<code>/unban ID</code> — разблокировать\n<code>/refund ID charge_id</code>\n<code>/answer ID текст</code>\n<code>/broadcast текст</code>"
     )
 
 def kb_admin(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_refresh")]])
@@ -602,7 +660,7 @@ async def cmd_start(message: Message):
 async def cmd_menu(message: Message):
     clear_wait(message.from_user.id)
     await add_user(message.from_user)
-    await message.answer("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
+    await message.answer("<b>Vox</b>\nВыбери, что хочешь сделать:", reply_markup=kb_main())
 
 @dp.message(Command("app"))
 async def cmd_app(message: Message):
@@ -621,7 +679,7 @@ async def cmd_profile(message: Message):
 
 @dp.message(Command("help"))
 async def cmd_help_pm(message: Message):
-    await message.answer("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
+    await message.answer("<b>Команды</b>\nВыбери нужный раздел:", reply_markup=kb_cmds())
 
 @dp.message(Command("ref"))
 async def cmd_ref(message: Message):
@@ -642,7 +700,7 @@ async def cb_cmds(cb: CallbackQuery):
 async def cb_menu(cb: CallbackQuery):
     act = cb.data[2:]; uid = cb.from_user.id
     await add_user(cb.from_user)
-    if act == "root": await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
+    if act == "root": await cb.message.edit_text("<b>Vox</b>\nВыбери, что хочешь сделать:", reply_markup=kb_main())
     elif act == "bonus":
         success, amount = await claim_daily_bonus(uid)
         if success:
@@ -662,7 +720,7 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
         await cb.message.edit_text(INFO_TEXT, reply_markup=kb_back())
-    elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
+    elif act == "cmds": await cb.message.edit_text("<b>Команды</b>\nВыбери нужный раздел:", reply_markup=kb_cmds())
     elif act == "games": await cb.message.edit_text(CMD_PAGES["games"], reply_markup=kb_back())
     elif act == "ai": await cb.message.edit_text(CMD_PAGES["ai"], reply_markup=kb_back())
     elif act == "sub":
@@ -852,6 +910,60 @@ async def cmd_take(message: Message):
         await execute("UPDATE users SET sub_days=GREATEST(0, sub_days-$1) WHERE user_id=$2", int(days), int(uid))
         await message.answer(f"✅ Снято {days} дн. у {uid}")
     except Exception as e: await message.answer(f"Формат: /take ID дни\n{e}")
+
+@dp.message(Command("ban"))
+async def cmd_ban(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 2 or not parts[1].isdigit():
+        return await message.answer(
+            "Формат: <code>/ban ID</code>\\n"
+            "Например: <code>/ban 123456789</code>"
+        )
+
+    uid = int(parts[1])
+    if uid == ADMIN_ID:
+        return await message.answer("Свой аккаунт заблокировать нельзя.")
+
+    await add_user(uid=uid)
+    await execute("UPDATE users SET banned=1 WHERE user_id=$1", uid)
+
+    try:
+        await bot.send_message(
+            uid,
+            "Доступ к Vox ограничен администратором. "
+            "Если считаешь, что это ошибка, свяжись с поддержкой."
+        )
+    except Exception:
+        pass
+
+    await message.answer(f"Пользователь <code>{uid}</code> заблокирован.")
+
+
+@dp.message(Command("unban"))
+async def cmd_unban(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].isdigit():
+        return await message.answer(
+            "Формат: <code>/unban ID</code>\\n"
+            "Например: <code>/unban 123456789</code>"
+        )
+
+    uid = int(parts[1])
+    await execute("UPDATE users SET banned=0 WHERE user_id=$1", uid)
+
+    try:
+        await bot.send_message(uid, "Доступ к Vox восстановлен. Можешь снова пользоваться ботом.")
+    except Exception:
+        pass
+
+    await message.answer(f"Пользователь <code>{uid}</code> разблокирован.")
+
 
 @dp.message(Command("refund"))
 async def cmd_refund(message: Message):
