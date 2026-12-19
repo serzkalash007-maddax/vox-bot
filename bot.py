@@ -203,6 +203,8 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak INTEGER DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY, days INTEGER, max_uses INTEGER, used INTEGER DEFAULT 0, created BIGINT)",
+            "CREATE TABLE IF NOT EXISTS promo_claims (code TEXT, user_id BIGINT, ts BIGINT, PRIMARY KEY (code, user_id))",
         ]
         for m in migrations:
             try:
@@ -513,6 +515,52 @@ async def admin_stats_text():
 
 def kb_admin(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_refresh")]])
 
+# ==================== ПРОМО-ССЫЛКИ (бесплатные дни для первых N) ====================
+async def claim_promo(uid: int, code: str) -> str:
+    """Активация ссылки FREE_xxx: один раз на человека, лимит по числу мест."""
+    async with pool.acquire() as c:
+        async with c.transaction():
+            promo = await c.fetchrow("SELECT days, max_uses, used FROM promo_codes WHERE code=$1 FOR UPDATE", code)
+            if not promo:
+                return "❌ Эта ссылка не работает."
+            if await c.fetchval("SELECT 1 FROM promo_claims WHERE code=$1 AND user_id=$2", code, uid):
+                return "ℹ️ Ты уже активировал эту ссылку."
+            if promo["used"] >= promo["max_uses"]:
+                return "😔 Бесплатные места по этой ссылке уже закончились."
+            await c.execute("INSERT INTO promo_claims (code, user_id, ts) VALUES ($1,$2,$3)", code, uid, int(time.time()))
+            await c.execute("UPDATE promo_codes SET used=used+1 WHERE code=$1", code)
+            await c.execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", promo["days"], uid)
+            return f"🎁 Тебе начислено <b>{promo['days']} дн.</b> подписки. Приятного пользования!"
+
+@dp.message(Command("promo"))
+async def cmd_promo(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        parts = message.text.split()
+        days, uses = int(parts[1]), int(parts[2])
+        if days < 1 or uses < 1: raise ValueError
+    except Exception:
+        return await message.answer("Формат: /promo дни места\nПример: <code>/promo 7 10</code> — первые 10 человек получат по 7 дней")
+    code = "FREE_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
+    await execute("INSERT INTO promo_codes (code, days, max_uses, used, created) VALUES ($1,$2,$3,0,$4)", code, days, uses, int(time.time()))
+    await message.answer(f"✅ Ссылка создана: {days} дн. для первых {uses} человек\n\nhttps://t.me/{BOT_USERNAME}?start={code}")
+
+@dp.message(Command("promos"))
+async def cmd_promos(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    rows = await fetchall("SELECT code, days, max_uses, used FROM promo_codes ORDER BY created DESC LIMIT 15")
+    if not rows: return await message.answer("Промо-ссылок пока нет. Создать: <code>/promo 7 10</code>")
+    await message.answer("🎟 <b>Промо-ссылки</b>\n\n" + "\n".join(
+        f"<code>{r['code']}</code> — {r['days']} дн., занято {r['used']}/{r['max_uses']}" for r in rows))
+
+@dp.message(Command("promodel"))
+async def cmd_promodel(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    parts = message.text.split()
+    if len(parts) < 2: return await message.answer("Формат: /promodel КОД")
+    await execute("DELETE FROM promo_codes WHERE code=$1", parts[1])
+    await message.answer("🗑 Ссылка отключена.")
+
 # ==================== START / MENU ====================
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
@@ -525,6 +573,9 @@ async def cmd_start(message: Message):
     if len(args) > 1 and args[1].isdigit():
         ref = int(args[1])
         if ref == message.from_user.id: ref = None
+    if len(args) > 1 and args[1].startswith("FREE_"):
+        await add_user(message.from_user)
+        await message.answer(await claim_promo(message.from_user.id, args[1]))
     bonus = await add_user(message.from_user, referrer_id=ref)
     hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} день пробного доступа</b>.\n\n" if not existed else ""
     if bonus and ref:
