@@ -1762,6 +1762,65 @@ async def on_deleted(event: BusinessMessagesDeleted):
         except Exception as e: log.warning("delete notify: %s", e)
         await execute("DELETE FROM messages WHERE message_id=$1 AND chat_id=$2", msg_id, event.chat.id)
 
+# ==================== БЭКАП И ОПОВЕЩЕНИЯ АДМИНУ ====================
+BACKUP_SKIP = {"messages", "vox_log"}  # кэш сообщений и архив пользователей в копию не кладём
+
+async def make_backup():
+    """Копия всех таблиц (кроме кэша и архива) в gzip-JSON. Возвращает (байты, {таблица: строк})."""
+    import gzip
+    tables = [r["table_name"] for r in await fetchall(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")]
+    dump, counts = {}, {}
+    for t in sorted(tables):
+        if t in BACKUP_SKIP: continue
+        rows = await fetchall(f'SELECT * FROM "{t}"')
+        dump[t] = [dict(r) for r in rows]; counts[t] = len(rows)
+    raw = json.dumps({"created": int(time.time()), "tables": dump}, ensure_ascii=False, default=str).encode("utf-8")
+    return gzip.compress(raw), counts
+
+async def send_backup(manual: bool = False):
+    from aiogram.types import BufferedInputFile
+    data, counts = await make_backup()
+    if len(data) > 49 * 1024 * 1024:
+        return await bot.send_message(ADMIN_ID, f"⚠️ Бэкап вышел {len(data) // 1048576} МБ, это больше лимита Telegram (50 МБ). Нужна выгрузка вручную.")
+    name = time.strftime("vox_backup_%Y-%m-%d_%H%M.json.gz", time.gmtime())
+    info = ", ".join(f"{k}: {v}" for k, v in counts.items())
+    await bot.send_document(ADMIN_ID, BufferedInputFile(data, filename=name),
+                            caption=(f"💾 <b>Бэкап базы</b>{' (вручную)' if manual else ''}\n{info}")[:1000])
+
+async def backup_loop():
+    await asyncio.sleep(120)
+    while True:
+        try:
+            today = time.strftime("%Y-%m-%d", time.gmtime())
+            if time.gmtime().tm_hour >= 3 and await get_set("_sys", 0, "last_backup", "") != today:
+                await send_backup()
+                await set_set("_sys", 0, "last_backup", today)
+        except Exception as e: log.warning("backup: %s", e)
+        await asyncio.sleep(1800)
+
+@dp.message(Command("backup"))
+async def cmd_backup(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    await message.answer("⏳ Делаю копию базы…")
+    try: await send_backup(manual=True)
+    except Exception as e: await message.answer(f"❌ Не получилось: {html.escape(str(e))[:300]}")
+
+_last_err_alert = 0.0
+
+@dp.errors()
+async def on_error(event: types.ErrorEvent):
+    """Любая необработанная ошибка: в лог и админу (не чаще раза в 5 минут)."""
+    global _last_err_alert
+    exc = event.exception
+    log.error("Unhandled error: %r", exc, exc_info=exc)
+    if type(exc).__name__ == "TelegramForbiddenError": return True
+    if time.time() - _last_err_alert > 300:
+        _last_err_alert = time.time()
+        try: await bot.send_message(ADMIN_ID, f"⚠️ <b>Ошибка в боте</b>\n<code>{html.escape(type(exc).__name__ + ': ' + str(exc))[:600]}</code>")
+        except Exception: pass
+    return True
+
 # ==================== ФОН ====================
 async def daily_sub_decrement():
     while True:
@@ -1819,8 +1878,11 @@ async def main():
     asyncio.create_task(extras.reminder_loop())
     pack.setup(bot=bot, ai=ai_text, http_json=http_json, run_ff=run_ff, tmp=tmp)
     asyncio.create_task(daily_sub_decrement()); asyncio.create_task(cleanup_old_messages()); asyncio.create_task(cleanup_old_games())
+    asyncio.create_task(backup_loop())
     await start_web(); await bot.delete_webhook(drop_pending_updates=True)
     log.info("Vox запущен. Все системы активны.")
+    try: await bot.send_message(ADMIN_ID, "♻️ <b>Vox запущен</b>\nЕсли ты ничего не выкладывал, значит бот перезапустился после сбоя.")
+    except Exception as e: log.warning("startup notice: %s", e)
     try: await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         if pool: await pool.close()
