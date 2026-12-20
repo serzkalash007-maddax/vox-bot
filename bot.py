@@ -460,7 +460,7 @@ def kb_profile():
 def kb_connect():
     return InlineKeyboardMarkup(inline_keyboard=[
         [copy_username_button()],
-        [InlineKeyboardButton(text="⚡ Быстрый доступ: открыть настройки", url="tg://settings")],
+        [InlineKeyboardButton(text="⚡ Открыть Telegram Business", url="tg://settings/business")],
         [InlineKeyboardButton(text="✅ Проверить подключение", callback_data="conn_check")],
         [InlineKeyboardButton(text="💎 Купить подписку", callback_data="buy_open")],
         [InlineKeyboardButton(text="‹ Главное меню", callback_data="m_root")],
@@ -734,9 +734,10 @@ async def cb_menu(cb: CallbackQuery):
         await cb.message.edit_text(
             f"⚡ <b>Как подключить Vox</b>\n\n"
             f"1️⃣ Нажми «Скопировать @{BOT_USERNAME}»\n"
-            f"2️⃣ Нажми «Быстрый доступ» — откроются Настройки\n"
-            f"3️⃣ Там: <b>Изменить профиль → Автоматизация чатов</b>\n"
-            f"4️⃣ Вставь юзернейм бота и включи <b>все права</b>\n\n"
+            f"2️⃣ Нажми «Открыть Telegram Business» — откроется нужный раздел настроек.\n"
+            f"3️⃣ Открой <b>Чат-боты</b> и выбери добавление бота.\n"
+            f"4️⃣ Найди @{BOT_USERNAME}, выбери его и настрой, какие личные чаты он может обрабатывать.\n\n"
+            f"Если переход не сработал, открой вручную: <b>Настройки → Telegram Business → Чат-боты</b>.\n\n"
             f"Как подключишь, я напишу сюда ✅\n\n⚠️ Нужен Telegram Premium.",
             reply_markup=kb_connect()
         )
