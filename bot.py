@@ -38,6 +38,7 @@ from aiogram.types import (
     LabeledPrice, PreCheckoutQuery, FSInputFile, URLInputFile, WebAppInfo, MenuButtonWebApp, MenuButtonCommands,
 )
 from aiogram.enums import DiceEmoji, ParseMode, ChatAction
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.client.default import DefaultBotProperties
 
 try:
@@ -78,6 +79,7 @@ REQUIRE_SUB = True
 TRIAL_DAYS = 1
 DEEPSEEK_MODEL = "deepseek-chat"
 TMP_DIR = "/tmp/vox"
+STARTED_AT = time.time()
 os.makedirs(TMP_DIR, exist_ok=True)
 
 PLANS = {
@@ -396,20 +398,63 @@ def copy_username_button():
         return InlineKeyboardButton(text=f"📋 Скопировать @{BOT_USERNAME}", copy_text=CopyTextButton(text=f"@{BOT_USERNAME}"))
     return InlineKeyboardButton(text=f"📋 @{BOT_USERNAME}", callback_data="copy_fallback")
 
+def btn(text, data=None, style=None, **kw):
+    """Кнопка. style: primary (синяя), success (зелёная), danger (красная)."""
+    if data: kw["callback_data"] = data
+    if style: kw["style"] = style
+    return InlineKeyboardButton(text=text, **kw)
+
+async def show(cb: CallbackQuery, text: str, reply_markup=None):
+    """Открывает вкладку. Если отредактировать нельзя (та же вкладка, меню с баннером,
+    старое сообщение), присылает её заново и убирает старую."""
+    msg = cb.message
+    photo = getattr(msg, "photo", None)
+    fits = len(html.unescape(re.sub(r"<[^>]+>", "", text)).encode("utf-16-le")) // 2 <= 1024
+    try:
+        if getattr(msg, "text", None) is not None:
+            return await msg.edit_text(text, reply_markup=reply_markup)
+        if photo and fits:
+            return await msg.edit_caption(caption=text, reply_markup=reply_markup)
+    except TelegramBadRequest as e:
+        reasons = ("message is not modified", "there is no text", "message can't be edited", "message to edit not found")
+        if not any(r in str(e).lower() for r in reasons): raise
+    if photo and fits:
+        await bot.send_photo(msg.chat.id, photo[-1].file_id, caption=text, reply_markup=reply_markup)
+    else:
+        await bot.send_message(msg.chat.id, text, reply_markup=reply_markup)
+    try: await msg.delete()
+    except Exception: pass
+
+async def main_menu_text(user: types.User) -> str:
+    row = await get_user(user.id)
+    days = row["sub_days"] if row else 0
+    if user.id == ADMIN_ID: sub = "👑 админ-доступ"
+    elif days >= 36500: sub = "♾️ навсегда"
+    elif days > 0: sub = f"✅ {days} дн."
+    else: sub = "❌ не активна"
+    conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", user.id)
+    link = "🟢 подключён" if conn and conn["enabled"] == 1 else "🔴 не подключён"
+    return (f"✨ <b>VOX · Главное меню</b>\n\n"
+            f"Привет, <b>{html.escape(user.first_name or 'друг')}</b>!\n"
+            f"<blockquote>💎 Подписка: <b>{sub}</b>\n🔌 Business: <b>{link}</b></blockquote>\n"
+            f"Выбери раздел 👇")
+
 def kb_main():
     return InlineKeyboardMarkup(inline_keyboard=[
-        *([[InlineKeyboardButton(text="📱 Открыть Vox App", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
-        [InlineKeyboardButton(text="⚡ Подключить Vox к профилю", callback_data="m_connect")],
-        [InlineKeyboardButton(text="👤 Мой профиль", callback_data="m_profile"), InlineKeyboardButton(text="💎 Подписка", callback_data="m_sub")],
-        [InlineKeyboardButton(text="🎁 Ежедневный бонус", callback_data="m_bonus")],
-        [InlineKeyboardButton(text="📜 Команды", callback_data="m_cmds"), InlineKeyboardButton(text="📖 Что умеет Vox", callback_data="m_info")],
-        [InlineKeyboardButton(text="🎮 Игры", callback_data="m_games"), InlineKeyboardButton(text="🤖 AI", callback_data="m_ai")],
-        [InlineKeyboardButton(text="🤝 Рефералка", callback_data="m_ref"), InlineKeyboardButton(text="🆘 Поддержка", callback_data="m_support")],
-        [InlineKeyboardButton(text="🎭 Анонимные вопросы", callback_data="m_anon"), InlineKeyboardButton(text="🔒 Приватность", callback_data="m_privacy")],
+        *([[btn("📱 Открыть Vox App", style="primary", web_app=WebAppInfo(url=f"{APP_URL}/app"))]] if APP_URL else []),
+        [btn("⚡ Подключить Vox к профилю", "m_connect", "success")],
+        [btn("👤 Профиль", "m_profile"), btn("💎 Подписка", "m_sub")],
+        [btn("🎁 Бонус дня", "m_bonus"), btn("🤝 Рефералка", "m_ref")],
+        [btn("📜 Команды", "m_cmds"), btn("📖 О боте", "m_info")],
+        [btn("🎮 Игры", "m_games"), btn("🤖 AI", "m_ai")],
+        [btn("🎭 Анонимки", "m_anon"), btn("🔒 Приватность", "m_privacy")],
+        [btn("🆘 Поддержка", "m_support")],
     ])
 
 def kb_back(to="m_root"):
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="‹ Назад", callback_data=to)]])
+    row = [btn("‹ Назад", to)]
+    if to != "m_root": row.append(btn("🏠 Меню", "m_root"))
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 def kb_profile():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -486,31 +531,81 @@ async def user_profile_text(uid: int, user: types.User = None):
         f"После пробного периода команды работают только по подписке."
     )
 
+async def count(sql, *args) -> int:
+    return (await fetchrow(sql, *args))[0]
+
 async def admin_stats_text():
-    now = int(time.time()); day_start = (now // 86400) * 86400
-    total = (await fetchrow("SELECT COUNT(*) c FROM users"))["c"]
-    today_users = (await fetchrow("SELECT COUNT(*) c FROM users WHERE joined >= $1", day_start))["c"]
-    active = (await fetchrow("SELECT COUNT(*) c FROM users WHERE sub_days > 0"))["c"]
-    banned = (await fetchrow("SELECT COUNT(*) c FROM users WHERE banned=1"))["c"]
-    conns = (await fetchrow("SELECT COUNT(*) c FROM connections WHERE enabled = 1"))["c"]
-    msgs = (await fetchrow("SELECT COUNT(*) c FROM messages"))["c"]
-    pay_today = (await fetchrow("SELECT COUNT(*) c FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["c"]
-    stars_today = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE date >= $1 AND COALESCE(refunded,0)=0", day_start))["s"]
-    stars_total = (await fetchrow("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE COALESCE(refunded,0)=0"))["s"]
-    tickets_open = (await fetchrow("SELECT COUNT(*) c FROM tickets WHERE status='open'"))["c"]
+    day = (int(time.time()) // 86400) * 86400
+    paid = "FROM payments WHERE COALESCE(refunded,0)=0"
+    total = await count("SELECT COUNT(*) FROM users")
+    today = await count("SELECT COUNT(*) FROM users WHERE joined >= $1", day)
+    active = await count("SELECT COUNT(*) FROM users WHERE sub_days > 0")
+    banned = await count("SELECT COUNT(*) FROM users WHERE banned=1")
+    conns = await count("SELECT COUNT(*) FROM connections WHERE enabled=1")
+    msgs = await count("SELECT COUNT(*) FROM messages")
+    pay_today = await count(f"SELECT COUNT(*) {paid} AND date >= $1", day)
+    stars_today = await count(f"SELECT COALESCE(SUM(stars),0) {paid} AND date >= $1", day)
+    stars_total = await count(f"SELECT COALESCE(SUM(stars),0) {paid}")
+    tickets = await count("SELECT COUNT(*) FROM tickets WHERE status='open'")
     return (f"🛠 <b>Панель управления Vox</b>\n\n"
-            f"👥 Пользователей: <b>{total}</b> · 🆕 Сегодня: <b>{today_users}</b>\n"
-            f"💎 С подпиской: <b>{active}</b> · 🚫 Заблокировано: <b>{banned}</b>\n"
-            f"🔌 Подключений: <b>{conns}</b> · 💾 Сообщений: <b>{msgs}</b>\n\n"
-            f"💰 <b>Платежи</b>\n🧾 Сегодня: <b>{pay_today}</b>\n"
-            f"⭐ Сегодня: <b>{stars_today}</b> · Всего: <b>{stars_total}</b>\n\n"
-            f"🎫 Открытых обращений: <b>{tickets_open}</b>")
+            f"👥 <b>Аудитория</b>\n<blockquote>Всего: <b>{total}</b> · сегодня: <b>+{today}</b>\n"
+            f"С подпиской: <b>{active}</b> · в бане: <b>{banned}</b>\n"
+            f"Подключений: <b>{conns}</b> · сообщений в кэше: <b>{msgs}</b></blockquote>\n"
+            f"💰 <b>Платежи</b>\n<blockquote>Сегодня: <b>{pay_today}</b> на <b>{stars_today} ⭐</b>\n"
+            f"За всё время: <b>{stars_total} ⭐</b></blockquote>\n"
+            f"🎫 Открытых тикетов: <b>{tickets}</b>\n"
+            f"<i>Обновлено в {time.strftime('%H:%M:%S', time.gmtime())} UTC</i>")
+
+async def admin_extended_stats():
+    now = int(time.time()); week = now - 7 * 86400; month = now - 30 * 86400
+    paid = "FROM payments WHERE COALESCE(refunded,0)=0"
+    total = await count("SELECT COUNT(*) FROM users")
+    new_week = await count("SELECT COUNT(*) FROM users WHERE joined >= $1", week)
+    new_month = await count("SELECT COUNT(*) FROM users WHERE joined >= $1", month)
+    buyers = await count(f"SELECT COUNT(DISTINCT user_id) {paid}")
+    stars_week = await count(f"SELECT COALESCE(SUM(stars),0) {paid} AND date >= $1", week)
+    stars_month = await count(f"SELECT COALESCE(SUM(stars),0) {paid} AND date >= $1", month)
+    msgs_day = await count("SELECT COUNT(*) FROM messages WHERE date >= $1", now - 86400)
+    refs = await count("SELECT COUNT(*) FROM users WHERE referrer_id IS NOT NULL")
+    anon = await count("SELECT COUNT(*) FROM anon_questions")
+    conv = buyers * 100 / total if total else 0
+    return (f"📈 <b>Подробная статистика</b>\n\n"
+            f"<blockquote>Новых за 7 дней: <b>{new_week}</b>\nНовых за 30 дней: <b>{new_month}</b>\n"
+            f"Пришли по рефералке: <b>{refs}</b></blockquote>\n"
+            f"<blockquote>Покупателей: <b>{buyers}</b> · конверсия <b>{conv:.1f}%</b>\n"
+            f"Выручка за 7 дней: <b>{stars_week} ⭐</b>\nВыручка за 30 дней: <b>{stars_month} ⭐</b></blockquote>\n"
+            f"<blockquote>Сообщений за сутки: <b>{msgs_day}</b>\nАнонимных вопросов: <b>{anon}</b></blockquote>")
+
+async def admin_tickets_text():
+    rows = await fetchall("SELECT ticket_id, user_id, text FROM tickets WHERE status='open' ORDER BY ticket_id LIMIT 10")
+    if not rows: return "🎫 <b>Тикеты</b>\n\nОткрытых обращений нет 🎉"
+    items = "\n".join(f"<b>#{r['ticket_id']}</b> · <code>{r['user_id']}</code>\n<blockquote>{html.escape((r['text'] or '')[:200])}</blockquote>" for r in rows)
+    return f"🎫 <b>Открытые тикеты</b>\n\n{items}\nОтветить: <code>/answer номер текст</code>"
+
+async def admin_system_text():
+    t = time.perf_counter(); await fetchrow("SELECT 1"); ping = (time.perf_counter() - t) * 1000
+    up = int(time.time() - STARTED_AT)
+    mark = lambda ok: "✅" if ok else "❌"
+    return (f"⚙️ <b>Состояние системы</b>\n\n"
+            f"<blockquote>Аптайм: <b>{up // 86400} д {up % 86400 // 3600} ч {up % 3600 // 60} мин</b>\n"
+            f"Ответ базы: <b>{ping:.0f} мс</b></blockquote>\n"
+            f"<blockquote>{mark(DEEPSEEK_API_KEY)} DeepSeek\n{mark(APP_URL)} Mini App\n{mark(BANNER_URL)} Баннер\n"
+            f"{mark(HAS_PIL)} Картинки (PIL)\n{mark(HAS_YTDLP)} yt-dlp\n{mark(HAS_GTTS)} Озвучка (gTTS)</blockquote>\n"
+            f"<i>Проверено в {time.strftime('%H:%M:%S', time.gmtime())} UTC</i>")
+
+def kb_admin_back(data=None):
+    rows = [[btn("🔄 Обновить", data)]] if data else []
+    rows.append([btn("‹ В панель", "ad:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def kb_admin():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="👥 Пользователи", callback_data="ad:users:0"), InlineKeyboardButton(text="💳 Платежи", callback_data="ad:payments:0")],
-        [InlineKeyboardButton(text="🎟 Промокоды", callback_data="ad:promos"), InlineKeyboardButton(text="📋 Журнал действий", callback_data="ad:logs:0")],
-        [InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_refresh")],
+        [btn("👥 Пользователи", "ad:users:0"), btn("💳 Платежи", "ad:payments:0")],
+        [btn("📈 Статистика", "ad:stats"), btn("🎫 Тикеты", "ad:tickets")],
+        [btn("🎟 Промокоды", "ad:promos"), btn("📋 Журнал", "ad:logs:0")],
+        [btn("📣 Рассылка", "ad:broadcast", "primary")],
+        [btn("💾 Бэкап", "ad:backup"), btn("⚙️ Система", "ad:system")],
+        [btn("🔄 Обновить", "admin_refresh", "success")],
     ])
 
 async def admin_log(admin_id: int, action: str, target: str = "—", details: str = ""):
@@ -553,12 +648,12 @@ async def admin_user_card(uid: int):
     return text,kb
 
 async def admin_payments_page(page: int = 0):
-    rows=await fetchall("SELECT charge_id,user_id,plan,stars,date,COALESCE(refunded,0) refunded FROM payments ORDER BY date DESC LIMIT 10 OFFSET $1",max(0,page)*10)
+    rows=await fetchall("SELECT charge_id,user_id,plan,stars,date,COALESCE(refunded,0) refunded, left(md5(charge_id),16) ref FROM payments ORDER BY date DESC LIMIT 10 OFFSET $1",max(0,page)*10)
     lines=[f"💳 <b>Платежи · страница {page+1}</b>",""]; kb=[]
     for r in rows:
         dt=time.strftime('%d.%m.%Y %H:%M',time.gmtime(r['date'] or 0)); state='↩️ Возврат' if r['refunded'] else '✅ Оплачен'
         lines.append(f"{state} · <b>{r['stars']} ⭐</b> · ID <code>{r['user_id']}</code>\n{html.escape(str(r['plan']))} · {dt}\n<code>{html.escape(r['charge_id'])}</code>")
-        if not r['refunded']: kb.append([InlineKeyboardButton(text=f"↩️ Вернуть {r['stars']} ⭐ · {r['user_id']}",callback_data=f"ad:refund:{r['charge_id']}")])
+        if not r['refunded']: kb.append([InlineKeyboardButton(text=f"↩️ Вернуть {r['stars']} ⭐ · {r['user_id']}",callback_data=f"ad:refund:{r['ref']}")])
     if not rows: lines.append("Платежей пока нет.")
     nav=[]
     if page>0: nav.append(InlineKeyboardButton(text="‹ Назад",callback_data=f"ad:payments:{page-1}"))
@@ -662,10 +757,10 @@ async def cmd_start(message: Message):
     caption = (
         f"👋 <b>Добро пожаловать в Vox</b>\n\n"
         f"Vox — помощник для Telegram Business:\n"
-        f"🗑 ловит удалённые сообщения\n"
+        f"<blockquote>🗑 ловит удалённые сообщения\n"
         f"✏️ показывает изменения\n"
         f"🤖 отвечает через AI\n"
-        f"🎮 игры, стиль и медиа в чатах\n\n"
+        f"🎮 игры, стиль и медиа в чатах</blockquote>\n"
         f"{hello_bonus}Начни с кнопки <b>«Подключить Vox к профилю»</b>.\n\n📱 Приложение с архивом — кнопка <b>«Меню»</b> слева от поля ввода."
     )
     if BANNER_URL:
@@ -679,7 +774,7 @@ async def cmd_start(message: Message):
 async def cmd_menu(message: Message):
     clear_wait(message.from_user.id)
     await add_user(message.from_user)
-    await message.answer("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
+    await message.answer(await main_menu_text(message.from_user), reply_markup=kb_main())
 
 @dp.message(Command("app"))
 async def cmd_app(message: Message):
@@ -712,22 +807,23 @@ async def cb_copy_fallback(cb: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("c_"))
 async def cb_cmds(cb: CallbackQuery):
-    await cb.message.edit_text(CMD_PAGES.get(cb.data[2:], "Пусто"), reply_markup=kb_back("m_cmds"))
+    await show(cb, CMD_PAGES.get(cb.data[2:], "Пусто"), reply_markup=kb_back("m_cmds"))
     await cb.answer()
 
 @dp.callback_query(F.data.startswith("m_"))
 async def cb_menu(cb: CallbackQuery):
     act = cb.data[2:]; uid = cb.from_user.id
     await add_user(cb.from_user)
-    if act == "root": await cb.message.edit_text("🏠 <b>Главное меню Vox</b>", reply_markup=kb_main())
+    clear_wait(uid)  # ушли в меню: больше не ждём текст тикета или ответа
+    if act == "root": await show(cb, await main_menu_text(cb.from_user), reply_markup=kb_main())
     elif act == "bonus":
         success, amount = await claim_daily_bonus(uid)
         if success:
-            await cb.message.edit_text(f"🎁 <b>Бонус получен!</b>\n\nНачислено <b>{amount} ⭐</b> на баланс.\n🔥 Серия: <b>{(await get_user(uid))['streak']} дн.</b> (приходи каждый день!)", reply_markup=kb_back("m_root"))
+            await show(cb, f"🎁 <b>Бонус получен!</b>\n\nНачислено <b>{amount} ⭐</b> на баланс.\n🔥 Серия: <b>{(await get_user(uid))['streak']} дн.</b> (приходи каждый день!)", reply_markup=kb_back("m_root"))
             await cb.answer(f"+{amount} ⭐")
         else: await cb.answer("❌ Бонус уже получен сегодня. Приходи завтра!", show_alert=True)
     elif act == "connect":
-        await cb.message.edit_text(
+        await show(cb, 
             f"⚡ <b>Как подключить Vox</b>\n\n"
             f"1️⃣ Нажми «Скопировать @{BOT_USERNAME}»\n"
             f"2️⃣ Нажми «Быстрый доступ» — откроются Настройки\n"
@@ -736,18 +832,18 @@ async def cb_menu(cb: CallbackQuery):
             f"Как подключишь, я напишу сюда ✅\n\n⚠️ Нужен Telegram Premium.",
             reply_markup=kb_connect()
         )
-    elif act == "profile": await cb.message.edit_text(await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
+    elif act == "profile": await show(cb, await user_profile_text(uid, cb.from_user), reply_markup=kb_profile())
     elif act == "info":
-        await cb.message.edit_text(INFO_TEXT, reply_markup=kb_back())
-    elif act == "cmds": await cb.message.edit_text("📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
-    elif act == "games": await cb.message.edit_text(CMD_PAGES["games"], reply_markup=kb_back())
-    elif act == "ai": await cb.message.edit_text(CMD_PAGES["ai"], reply_markup=kb_back())
+        await show(cb, INFO_TEXT, reply_markup=kb_back())
+    elif act == "cmds": await show(cb, "📜 <b>Команды Vox</b>\nВыбери раздел:", reply_markup=kb_cmds())
+    elif act == "games": await show(cb, CMD_PAGES["games"], reply_markup=kb_back())
+    elif act == "ai": await show(cb, CMD_PAGES["ai"], reply_markup=kb_back())
     elif act == "sub":
         row = await get_user(uid); days = row["sub_days"] if row else 0
         if uid == ADMIN_ID: status = "💎 <b>Админ-доступ активен</b>"
         elif days > 0: status = f"💎 Подписка активна. Осталось: <b>{days} дн.</b>"
         else: status = "💎 Подписка <b>неактивна</b>"
-        await cb.message.edit_text(
+        await show(cb, 
             f"{status}\n\n🎁 Новым пользователям — <b>24 часа пробного доступа</b>.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🛒 Купить за ⭐", callback_data="buy_open")],
@@ -758,7 +854,7 @@ async def cb_menu(cb: CallbackQuery):
     elif act == "ref":
         link = f"https://t.me/{BOT_USERNAME}?start={uid}"
         row = await fetchrow("SELECT COUNT(*) c FROM users WHERE referrer_id=$1", uid)
-        await cb.message.edit_text(
+        await show(cb, 
             f"🤝 <b>Реферальная программа</b>\n\n"
             f"Твоя ссылка:\n<code>{link}</code>\n\n"
             f"Приглашено: <b>{row['c']}</b>\n"
@@ -766,11 +862,11 @@ async def cb_menu(cb: CallbackQuery):
             reply_markup=kb_back()
         )
     elif act == "anon":
-        await cb.message.edit_text(await anon_info(uid), reply_markup=kb_back())
+        await show(cb, await anon_info(uid), reply_markup=kb_back())
     elif act == "privacy":
-        await cb.message.edit_text(PRIVACY_TEXT, reply_markup=kb_privacy())
+        await show(cb, PRIVACY_TEXT, reply_markup=kb_privacy())
     elif act == "support":
-        await cb.message.edit_text(
+        await show(cb, 
             f"🆘 <b>Поддержка Vox</b>\n\nОпиши проблему, создам тикет.\nСрочно: {ADMIN_USERNAME}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🎫 Новый тикет", callback_data="t_new")],
@@ -798,7 +894,7 @@ async def cmd_buy(message: Message):
 
 @dp.callback_query(F.data == "buy_open")
 async def cb_buy_open(cb: CallbackQuery):
-    await cb.message.edit_text("🛒 <b>Выбери тариф Vox</b>\nОплата — Telegram Stars ⭐", reply_markup=kb_plans())
+    await show(cb, "🛒 <b>Выбери тариф Vox</b>\nОплата — Telegram Stars ⭐", reply_markup=kb_plans())
     await cb.answer()
 
 @dp.callback_query(F.data.startswith("buy_"))
@@ -813,7 +909,7 @@ async def cb_buy_plan(cb: CallbackQuery):
             [InlineKeyboardButton(text="💳 Оплатить картой (Stars)", callback_data=f"pay_stars_{key}")],
             [InlineKeyboardButton(text="‹ Назад", callback_data="m_sub")],
         ])
-        await cb.message.edit_text(
+        await show(cb, 
             f"🛒 <b>Тариф: {title}</b>\n\nЦена: <b>{price} ⭐</b>\nТвой баланс: <b>{balance} ⭐</b> (хватает!)\n\nВыбери способ оплаты:",
             reply_markup=kb
         )
@@ -833,7 +929,7 @@ async def cb_pay_balance(cb: CallbackQuery):
     user = await get_user(cb.from_user.id); balance = user["stars_balance"] if user else 0
     if balance < price: return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
     await execute("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3", price, days, cb.from_user.id)
-    await cb.message.edit_text(f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>", reply_markup=kb_connect())
+    await show(cb, f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>", reply_markup=kb_connect())
     await cb.answer()
 
 @dp.pre_checkout_query()
@@ -873,14 +969,14 @@ awaiting_ticket = set()
 @dp.callback_query(F.data == "t_new")
 async def cb_ticket_new(cb: CallbackQuery):
     awaiting_ticket.add(cb.from_user.id)
-    await cb.message.edit_text("✍️ Напиши описание проблемы.\nОтмена — /menu", reply_markup=kb_back("m_support"))
+    await show(cb, "✍️ Напиши описание проблемы.\nОтмена — /menu", reply_markup=kb_back("m_support"))
     await cb.answer()
 
 @dp.callback_query(F.data == "t_my")
 async def cb_ticket_my(cb: CallbackQuery):
     rows = await fetchall("SELECT * FROM tickets WHERE user_id=$1 ORDER BY ticket_id DESC LIMIT 10", cb.from_user.id)
     txt = "📁 <b>Мои тикеты</b>\n\n" + "\n".join(f"#{r['ticket_id']} — {'🟢 открыт' if r['status']=='open' else '⚪️ закрыт'}\n<i>{html.escape((r['text'] or '')[:70])}</i>" for r in rows) if rows else "📁 У тебя пока нет тикетов."
-    await cb.message.edit_text(txt, reply_markup=kb_back("m_support"))
+    await show(cb, txt, reply_markup=kb_back("m_support"))
     await cb.answer()
 
 @dp.message(lambda m: m.from_user and m.from_user.id in awaiting_ticket and not (m.text or "").startswith("/"))
@@ -901,57 +997,99 @@ async def on_ticket_text(message: Message):
 @dp.message(Command("admin"))
 async def cmd_admin(message: Message):
     if message.from_user.id != ADMIN_ID: return
+    awaiting_admin_action.pop(message.from_user.id, None)
     await message.answer(await admin_stats_text(), reply_markup=kb_admin())
 
 @dp.callback_query(F.data == "admin_refresh")
 async def cb_admin_refresh(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID: return await cb.answer("Нет доступа", show_alert=True)
-    await cb.message.edit_text(await admin_stats_text(), reply_markup=kb_admin())
+    await show(cb, await admin_stats_text(), reply_markup=kb_admin())
     await cb.answer("Обновлено")
 
 # Интерактивные действия админ-панели (ввод следующего сообщения)
 awaiting_admin_action = {}
+pending_broadcast = {}   # admin_id -> (chat_id, message_id)
+background_tasks = set()
+
+async def run_broadcast(from_chat: int, message_id: int):
+    rows = await fetchall("SELECT user_id FROM users WHERE COALESCE(banned,0)=0")
+    ok = fail = 0
+    for r in rows:
+        try:
+            try: await bot.copy_message(r["user_id"], from_chat, message_id)
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(e.retry_after)
+                await bot.copy_message(r["user_id"], from_chat, message_id)
+            ok += 1
+        except Exception: fail += 1
+        await asyncio.sleep(0.05)
+    await bot.send_message(ADMIN_ID, f"📣 <b>Рассылка завершена</b>\nДоставлено: <b>{ok}</b> · ошибок: <b>{fail}</b>")
 
 @dp.callback_query(F.data.startswith("ad:"))
 async def cb_admin_panel(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID: return await cb.answer("Нет доступа", show_alert=True)
     parts=cb.data.split(":"); act=parts[1]
+    awaiting_admin_action.pop(cb.from_user.id, None)  # «Отмена» и переходы сбрасывают ожидание ввода
     try:
+        if act!="bcsend": pending_broadcast.pop(cb.from_user.id, None)
         if act=="home":
-            await cb.message.edit_text(await admin_home_text(),reply_markup=kb_admin())
+            await show(cb, await admin_home_text(),reply_markup=kb_admin())
         elif act=="users":
-            t,k=await admin_users_page(int(parts[2])); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_users_page(int(parts[2])); await show(cb, t,reply_markup=k)
         elif act=="user":
-            t,k=await admin_user_card(int(parts[2])); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_user_card(int(parts[2])); await show(cb, t,reply_markup=k)
         elif act=="payments":
-            t,k=await admin_payments_page(int(parts[2])); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_payments_page(int(parts[2])); await show(cb, t,reply_markup=k)
         elif act=="promos":
-            t,k=await admin_promos_page(); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_promos_page(); await show(cb, t,reply_markup=k)
         elif act=="logs":
-            t,k=await admin_logs_page(int(parts[2])); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_logs_page(int(parts[2])); await show(cb, t,reply_markup=k)
+        elif act=="stats":
+            await show(cb, await admin_extended_stats(), reply_markup=kb_admin_back("ad:stats"))
+        elif act=="tickets":
+            await show(cb, await admin_tickets_text(), reply_markup=kb_admin_back("ad:tickets"))
+        elif act=="system":
+            await show(cb, await admin_system_text(), reply_markup=kb_admin_back("ad:system"))
+        elif act=="backup":
+            await cb.answer("Делаю копию базы…")
+            try: await send_backup(manual=True)
+            except Exception as e:
+                log.exception("admin backup failed: %s",e)
+                await bot.send_message(ADMIN_ID, f"❌ Бэкап не получился: {html.escape(str(e))[:300]}")
+            return
+        elif act=="broadcast":
+            pending_broadcast.pop(cb.from_user.id, None)
+            awaiting_admin_action[cb.from_user.id]="broadcast"
+            await show(cb, "📣 <b>Рассылка</b>\n\nПришли сообщение (текст, фото или видео). Перед отправкой покажу предпросмотр.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn("Отмена","ad:home","danger")]]))
+        elif act=="bcsend":
+            data=pending_broadcast.pop(cb.from_user.id, None)
+            if not data: return await cb.answer("Эта рассылка уже отправлена или отменена",show_alert=True)
+            task=asyncio.create_task(run_broadcast(*data)); background_tasks.add(task); task.add_done_callback(background_tasks.discard)
+            await show(cb, "🚀 Рассылка запущена. Когда закончу, пришлю отчёт.",reply_markup=kb_admin_back())
         elif act=="newpromo":
             awaiting_admin_action[cb.from_user.id]="promo"
-            await cb.message.edit_text("🎟 <b>Создание промокода</b>\nОтправь одним сообщением: <code>дни количество_активаций</code>\nНапример: <code>7 50</code>",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data="ad:promos")]]))
+            await show(cb, "🎟 <b>Создание промокода</b>\nОтправь одним сообщением: <code>дни количество_активаций</code>\nНапример: <code>7 50</code>",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data="ad:promos")]]))
         elif act=="finduser":
             awaiting_admin_action[cb.from_user.id]="finduser"
-            await cb.message.edit_text("🔎 Отправь Telegram ID пользователя.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data="ad:users:0")]]))
+            await show(cb, "🔎 Отправь Telegram ID пользователя.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data="ad:users:0")]]))
         elif act in ("give","take"):
             uid=int(parts[2]); awaiting_admin_action[cb.from_user.id]=f"{act}:{uid}"
-            await cb.message.edit_text(("➕ Сколько дней выдать?" if act=="give" else "➖ Сколько дней снять?")+f"\nПользователь: <code>{uid}</code>",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data=f"ad:user:{uid}")]]))
+            await show(cb, ("➕ Сколько дней выдать?" if act=="give" else "➖ Сколько дней снять?")+f"\nПользователь: <code>{uid}</code>",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Отмена",callback_data=f"ad:user:{uid}")]]))
         elif act=="ban":
             uid=int(parts[2]); r=await fetchrow("SELECT banned FROM users WHERE user_id=$1",uid)
             if not r: return await cb.answer("Пользователь не найден",show_alert=True)
             new=0 if r['banned'] else 1
             await execute("UPDATE users SET banned=$1 WHERE user_id=$2",new,uid)
             await admin_log(cb.from_user.id,"Разблокировка" if not new else "Блокировка",uid,"Из карточки пользователя")
-            t,k=await admin_user_card(uid); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_user_card(uid); await show(cb, t,reply_markup=k)
         elif act=="delpromo":
             code=parts[2]; await execute("DELETE FROM promo_codes WHERE code=$1",code)
             await admin_log(cb.from_user.id,"Удаление промокода",code,"Промокод удалён из панели")
-            t,k=await admin_promos_page(); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_promos_page(); await show(cb, t,reply_markup=k)
         elif act=="refund":
-            charge=parts[2]; r=await fetchrow("SELECT user_id,stars,refunded FROM payments WHERE charge_id=$1",charge)
+            r=await fetchrow("SELECT charge_id,user_id,stars,refunded FROM payments WHERE left(md5(charge_id),16)=$1",parts[2])
             if not r: return await cb.answer("Платёж не найден",show_alert=True)
+            charge=r['charge_id']
             if r['refunded']: return await cb.answer("Уже возвращён",show_alert=True)
             try:
                 await bot.refund_star_payment(user_id=int(r['user_id']),telegram_payment_charge_id=charge)
@@ -961,7 +1099,7 @@ async def cb_admin_panel(cb: CallbackQuery):
             except Exception as e:
                 await cb.answer("Не удалось вернуть платёж",show_alert=True)
                 log.exception("admin refund failed: %s",e)
-            t,k=await admin_payments_page(0); await cb.message.edit_text(t,reply_markup=k)
+            t,k=await admin_payments_page(0); await show(cb, t,reply_markup=k)
     except Exception as e:
         log.exception("admin panel action failed: %s",e)
         await cb.answer("Ошибка. Проверь журнал сервера.",show_alert=True)
@@ -974,7 +1112,12 @@ async def on_admin_panel_input(message: Message):
     raw=(message.text or "").strip()
     if not action: return
     try:
-        if action=="promo":
+        if action=="broadcast":
+            pending_broadcast[message.from_user.id]=(message.chat.id, message.message_id)
+            await bot.copy_message(message.chat.id, message.chat.id, message.message_id)
+            total=await count("SELECT COUNT(*) FROM users WHERE COALESCE(banned,0)=0")
+            await message.answer(f"👆 Предпросмотр. Отправить <b>{total}</b> пользователям?",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn("✅ Отправить","ad:bcsend","success"),btn("✖️ Отмена","ad:home","danger")]]))
+        elif action=="promo":
             bits=raw.split(); days,uses=int(bits[0]),int(bits[1])
             if len(bits)!=2 or days<1 or uses<1 or days>36500 or uses>100000: raise ValueError
             code="FREE_"+"".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(8))
@@ -1854,7 +1997,7 @@ async def cmd_privacy(message: Message):
 
 @dp.callback_query(F.data == "priv_del")
 async def cb_priv_del(cb: CallbackQuery):
-    await cb.message.edit_text(
+    await show(cb, 
         "⚠️ <b>Удалить весь архив?</b>\n\nБудут стёрты сохранённые сообщения, архив удалённых и изменённых, а также анонимные вопросы к тебе. Это нельзя отменить.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Да, удалить всё", callback_data="priv_del_yes")],
@@ -1870,7 +2013,7 @@ async def cb_priv_del_yes(cb: CallbackQuery):
     await execute("DELETE FROM anon_questions WHERE owner_id=$1", uid)
     await execute("DELETE FROM vox_notes WHERE owner_id=$1", uid)
     await execute("DELETE FROM vox_reminders WHERE owner_id=$1", uid)
-    await cb.message.edit_text("✅ Готово, твой архив удалён.", reply_markup=kb_back())
+    await show(cb, "✅ Готово, твой архив удалён.", reply_markup=kb_back())
     await cb.answer()
 
 # ==================== АНТИ-ИЗМЕНЕНИЕ ====================
@@ -1979,6 +2122,11 @@ async def on_error(event: types.ErrorEvent):
     """Любая необработанная ошибка: в лог и админу (не чаще раза в 5 минут)."""
     global _last_err_alert
     exc = event.exception
+    if "message is not modified" in str(exc):
+        if event.update.callback_query:
+            try: await event.update.callback_query.answer()
+            except Exception: pass
+        return True
     log.error("Unhandled error: %r", exc, exc_info=exc)
     if type(exc).__name__ == "TelegramForbiddenError": return True
     if time.time() - _last_err_alert > 300:
