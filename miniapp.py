@@ -27,7 +27,7 @@ async def init_db(conn):
     await conn.execute("CREATE INDEX IF NOT EXISTS vox_log_owner ON vox_log (owner_id, ts DESC)")
 
 
-async def log_event(execute, owner_id, chat_id, user_id, name, kind, text,
+async def log_event(execute, fetchrow, owner_id, chat_id, user_id, name, kind, text,
                     new_text=None, media_type=None, file_id=None):
     """kind: 'deleted' или 'edited'"""
     try:
