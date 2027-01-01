@@ -1002,10 +1002,16 @@ async def on_paid(message: Message):
     if key not in PLANS: return
     title, days, price = PLANS[key]
     await add_user(message.from_user)
-    payment_row = await fetchrow("INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded) VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING RETURNING charge_id", sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()))
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            payment_row = await conn.fetchrow(
+                "INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded) VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING RETURNING charge_id",
+                sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()),
+            )
+            if payment_row:
+                await conn.execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", days, message.from_user.id)
     if not payment_row:
         return await message.answer("ℹ️ Этот платёж уже был обработан.")
-    await execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", days, message.from_user.id)
     await log_product_event(message.from_user.id, "payment_success")
     buyer = await get_user(message.from_user.id)
     if buyer and buyer["referrer_id"]:
