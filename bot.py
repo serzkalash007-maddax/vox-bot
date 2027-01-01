@@ -209,6 +209,7 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expired_notified INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_started_at BIGINT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expires_at BIGINT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expired_notified INTEGER DEFAULT 0",
@@ -522,7 +523,7 @@ async def user_profile_text(uid: int, user: types.User = None):
     if uid == ADMIN_ID: days_text, bar = "админ-доступ", "👑 безлимит"
     elif days >= 36500: days_text, bar = "навсегда", "♾️ навсегда"
     else: days_text, bar = f"{days} дн.", progress_bar(days, 30)
-    trial_note = "\n🎁 Сейчас у тебя пробный доступ на 24 часа." if (days == 1 and uid != ADMIN_ID) else ""
+    trial_note = "\n🎁 Сейчас у тебя пробный доступ на 3 дня (72 часа)." if (days == 1 and uid != ADMIN_ID) else ""
     uname = user.username if user and user.username else (row["username"] if row and row["username"] else "—")
     can_claim = "✅ Доступен" if (int(time.time()) - (last_bonus or 0)) >= 86400 else "⏳ Ждать 24ч"
     return (
@@ -758,7 +759,7 @@ async def cmd_start(message: Message):
         await add_user(message.from_user)
         await message.answer(await claim_promo(message.from_user.id, args[1]))
     bonus = await add_user(message.from_user, referrer_id=ref)
-    hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} день пробного доступа</b>.\n\n" if not existed else ""
+    hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} дня (72 часа) пробного доступа</b>.\n\n" if not existed else ""
     if bonus and ref:
         await message.answer("🎉 Ты пришёл по приглашению! Вам обоим +1 день подписки.")
         try: await bot.send_message(ref, "🎉 По твоей ссылке зашёл новый пользователь! +1 день.")
@@ -853,7 +854,7 @@ async def cb_menu(cb: CallbackQuery):
         elif days > 0: status = f"💎 Подписка активна. Осталось: <b>{days} дн.</b>"
         else: status = "💎 Подписка <b>неактивна</b>"
         await show(cb, 
-            f"{status}\n\n🎁 Новым пользователям — <b>24 часа пробного доступа</b>.",
+            f"{status}\n\n🎁 Новым пользователям — <b>3 дня (72 часа) пробного доступа</b>.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🛒 Купить за ⭐", callback_data="buy_open")],
                 [InlineKeyboardButton(text="🤝 Пригласить друга (+1 день)", callback_data="m_ref")],
@@ -2158,6 +2159,11 @@ async def daily_sub_decrement():
                         except Exception: pass
                         await asyncio.sleep(0.05)
                 await set_set("_sys", 0, "last_decrement", today)
+            expired = await fetchall("UPDATE users SET trial_expired_notified=1 WHERE trial_expires_at IS NOT NULL AND trial_expires_at <= $1 AND trial_expired_notified=0 RETURNING user_id", int(time.time()))
+            for row in expired:
+                try: await bot.send_message(row["user_id"], "⏳ <b>Пробный период Vox закончился</b>\\n\\nАрхив остаётся доступен. Чтобы продолжить мониторинг, выбери подписку: /buy")
+                except Exception: pass
+                await asyncio.sleep(0.05)
         except Exception as e: log.warning("subscription decrement: %s", e)
         await asyncio.sleep(3600)
 
