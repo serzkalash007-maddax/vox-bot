@@ -1300,6 +1300,10 @@ async def on_business_message(message: types.Message):
     is_owner = message.from_user.id == owner_id
     text = message.text or message.caption
 
+    # После окончания триала/подписки прекращаем сбор новых сообщений и обработку Business-функций.
+    if not await sub_ok(owner_id):
+        return
+
     m_type = m_file = None
     if message.photo: m_type, m_file = "photo", message.photo[-1].file_id
     elif message.video: m_type, m_file = "video", message.video.file_id
