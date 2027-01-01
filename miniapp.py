@@ -74,12 +74,13 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
     async def data(r):
         u = user_of(r)
         uid = u["id"]
-        urow = await fetchrow("SELECT sub_days, stars_balance FROM users WHERE user_id=$1", uid)
+        urow = await fetchrow("SELECT sub_days, stars_balance, trial_expires_at FROM users WHERE user_id=$1", uid)
         ok = await sub_ok(uid)
         await fetchall("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3),($1,$4,$3)", uid, "app_opened", int(time.time()), "archive_opened")
         out = {
             "uid": uid, "name": u.get("first_name", ""), "bot": bot_username, "ok": ok,
             "days": urow["sub_days"] if urow else 0,
+            "trial_left": max(0, (urow["trial_expires_at"] or 0) - int(time.time())) if urow else 0,
             "stars": urow["stars_balance"] if urow else 0,
             "items": [],
             "stats": {"deleted": 0, "edited": 0, "media": 0, "days": {}, "top": []},
