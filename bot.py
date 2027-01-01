@@ -76,7 +76,8 @@ BANNER_URL = os.getenv("BANNER_URL", "").strip().strip('"').strip("'")
 APP_URL = os.getenv("APP_URL", "").strip().strip('"').strip("'").rstrip("/")
 
 REQUIRE_SUB = True
-TRIAL_DAYS = 1
+TRIAL_DAYS = 3
+TRIAL_SECONDS = TRIAL_DAYS * 86400
 DEEPSEEK_MODEL = "deepseek-chat"
 TMP_DIR = "/tmp/vox"
 STARTED_AT = time.time()
@@ -117,7 +118,10 @@ CREATE TABLE IF NOT EXISTS users (
     joined BIGINT DEFAULT 0,
     banned INTEGER DEFAULT 0,
     stars_balance INTEGER DEFAULT 0,
-    last_bonus BIGINT DEFAULT 0
+    last_bonus BIGINT DEFAULT 0,
+    trial_started_at BIGINT,
+    trial_expires_at BIGINT,
+    trial_expired_notified INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS connections (
     connection_id TEXT PRIMARY KEY,
@@ -205,6 +209,9 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS stars_balance INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bonus BIGINT DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_started_at BIGINT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expires_at BIGINT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expired_notified INTEGER DEFAULT 0",
             "CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY, days INTEGER, max_uses INTEGER, used INTEGER DEFAULT 0, created BIGINT)",
             "CREATE TABLE IF NOT EXISTS promo_claims (code TEXT, user_id BIGINT, ts BIGINT, PRIMARY KEY (code, user_id))",
             "CREATE TABLE IF NOT EXISTS admin_actions (id BIGSERIAL PRIMARY KEY, admin_id BIGINT NOT NULL, action TEXT NOT NULL, target TEXT, details TEXT, ts BIGINT NOT NULL)",
@@ -247,8 +254,10 @@ async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -
     await execute(
         """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance, last_bonus)
            VALUES ($1,$2,$3,$4,$5,$6,0,0,0) ON CONFLICT (user_id) DO NOTHING""",
-        uid, user.username if user else None, user.first_name if user else None, TRIAL_DAYS, referrer_id, int(time.time()),
+        uid, user.username if user else None, user.first_name if user else None, 0, referrer_id, int(time.time()),
     )
+    now = int(time.time())
+    await execute("UPDATE users SET trial_started_at=$1, trial_expires_at=$2 WHERE user_id=$3 AND trial_started_at IS NULL", now, now + TRIAL_SECONDS, uid)
     if referrer_id and await get_user(referrer_id):
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", referrer_id)
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", uid)
@@ -270,7 +279,7 @@ async def owner_of(connection_id: str):
 async def sub_ok(owner_id: int) -> bool:
     if not REQUIRE_SUB or owner_id == ADMIN_ID: return True
     row = await get_user(owner_id)
-    return bool(row and row["sub_days"] > 0 and row["banned"] == 0)
+    return bool(row and row["banned"] == 0 and (row["sub_days"] > 0 or (row["trial_expires_at"] and row["trial_expires_at"] > int(time.time()))))
 
 async def get_set(cid, chat_id, key, default=""):
     row = await fetchrow("SELECT value FROM settings WHERE connection_id=$1 AND chat_id=$2 AND key=$3", cid, chat_id, key)
