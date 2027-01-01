@@ -637,7 +637,7 @@ def kb_admin_back(data=None):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 async def admin_funnel_text():
-    names = [("user_started", "Запустили бота"), ("account_connected", "Подключили аккаунт"), ("app_opened", "Открыли Vox App"), ("archive_event_seen", "Увидели записи архива"), ("event_saved", "Сохранено событий"), ("trial_expired", "Триал закончился"), ("payment_clicked", "Нажали оплату"), ("payment_success", "Оплатили")]
+    names = [("user_started", "Запустили бота"), ("account_connected", "Подключили аккаунт"), ("app_opened", "Открыли Vox App"), ("archive_opened", "Открыли архив"), ("archive_event_seen", "Увидели записи архива"), ("event_saved", "Сохранено событий"), ("trial_expired", "Триал закончился"), ("payment_clicked", "Нажали оплату"), ("payment_success", "Оплатили")]
     rows = await fetchall("SELECT event_name, COUNT(DISTINCT user_id) AS users FROM product_events GROUP BY event_name")
     counts = {r["event_name"]: r["users"] for r in rows}
     body = "\n".join(f"{label}: <b>{counts.get(key, 0)}</b>" for key, label in names)
@@ -985,9 +985,8 @@ async def cb_pay_balance(cb: CallbackQuery):
     key = cb.data[12:]
     if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
-    user = await get_user(cb.from_user.id); balance = user["stars_balance"] if user else 0
-    if balance < price: return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
-    await execute("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3", price, days, cb.from_user.id)
+    charged = await fetchrow("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3 AND stars_balance >= $1 RETURNING user_id", price, days, cb.from_user.id)
+    if not charged: return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
     await log_product_event(cb.from_user.id, "payment_success")
     await show(cb, f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>", reply_markup=kb_connect())
     await cb.answer()
@@ -2216,11 +2215,12 @@ async def daily_sub_decrement():
                         except Exception: pass
                         await asyncio.sleep(0.05)
                 await set_set("_sys", 0, "last_decrement", today)
-            expired = await fetchall("UPDATE users SET trial_expired_notified=1 WHERE trial_expires_at IS NOT NULL AND trial_expires_at <= $1 AND trial_expired_notified=0 RETURNING user_id", int(time.time()))
+            expired = await fetchall("UPDATE users SET trial_expired_notified=1 WHERE trial_expires_at IS NOT NULL AND trial_expires_at <= $1 AND trial_expired_notified=0 RETURNING user_id, sub_days", int(time.time()))
             for row in expired:
                 await log_product_event(row["user_id"], "trial_expired")
-                try: await bot.send_message(row["user_id"], "⏳ <b>Пробный период Vox закончился</b>\n\nАрхив остаётся доступен. Чтобы продолжить мониторинг, выбери подписку: /buy")
-                except Exception: pass
+                if row["sub_days"] <= 0:
+                    try: await bot.send_message(row["user_id"], "⏳ <b>Пробный период Vox закончился</b>\n\nАрхив остаётся доступен. Чтобы продолжить мониторинг, выбери подписку: /buy")
+                    except Exception: pass
                 await asyncio.sleep(0.05)
         except Exception as e: log.warning("subscription decrement: %s", e)
         await asyncio.sleep(3600)
