@@ -223,10 +223,7 @@ async def db_init():
             "CREATE TABLE IF NOT EXISTS admin_actions (id BIGSERIAL PRIMARY KEY, admin_id BIGINT NOT NULL, action TEXT NOT NULL, target TEXT, details TEXT, ts BIGINT NOT NULL)",
         ]
         for m in migrations:
-            try:
-                await c.execute(m)
-            except Exception as e:
-                log.warning("migration skipped: %s", e)
+            await c.execute(m)
 
     async with pool.acquire() as c:
         await miniapp.init_db(c)
@@ -757,6 +754,16 @@ async def cmd_promo(message: Message):
     await execute("INSERT INTO promo_codes (code, days, max_uses, used, created) VALUES ($1,$2,$3,0,$4)", code, days, uses, int(time.time()))
     await message.answer(f"✅ Ссылка создана: {days} дн. для первых {uses} человек\n\nhttps://t.me/{BOT_USERNAME}?start={code}")
 
+@dp.message(Command("funnel"))
+async def cmd_funnel(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    names = ["user_started", "account_connected", "app_opened", "archive_opened", "archive_event_seen", "event_saved", "trial_expired", "payment_clicked", "payment_success"]
+    rows = await fetchall("SELECT event_name, COUNT(DISTINCT user_id) AS users FROM product_events GROUP BY event_name")
+    counts = {r["event_name"]: r["users"] for r in rows}
+    body = "\\n".join(f"• {name}: <b>{counts.get(name, 0)}</b>" for name in names)
+    await message.answer("📊 <b>Воронка Vox</b>\\n\\n" + body + "\\n\\nУчитываются уникальные пользователи. Содержимое переписок не собирается в аналитике.")
+
 @dp.message(Command("promos"))
 async def cmd_promos(message: Message):
     if message.from_user.id != ADMIN_ID: return
@@ -972,6 +979,7 @@ async def cb_pay_balance(cb: CallbackQuery):
     user = await get_user(cb.from_user.id); balance = user["stars_balance"] if user else 0
     if balance < price: return await cb.answer("❌ Недостаточно звёзд на балансе!", show_alert=True)
     await execute("UPDATE users SET stars_balance = stars_balance - $1, sub_days = sub_days + $2 WHERE user_id = $3", price, days, cb.from_user.id)
+    await log_product_event(cb.from_user.id, "payment_success")
     await show(cb, f"✅ <b>Оплачено с баланса!</b>\n\nТариф: <b>{title}</b>\nНачислено: <b>+{days} дн.</b>\nСписано: <b>{price} ⭐</b>", reply_markup=kb_connect())
     await cb.answer()
 
@@ -985,8 +993,11 @@ async def on_paid(message: Message):
     if key not in PLANS: return
     title, days, price = PLANS[key]
     await add_user(message.from_user)
+    payment_row = await fetchrow("INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded) VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING RETURNING charge_id", sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()))
+    if not payment_row:
+        return await message.answer("ℹ️ Этот платёж уже был обработан.")
     await execute("UPDATE users SET sub_days=sub_days+$1 WHERE user_id=$2", days, message.from_user.id)
-    await execute("INSERT INTO payments (charge_id, user_id, plan, stars, date, refunded) VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (charge_id) DO NOTHING", sp.telegram_payment_charge_id, message.from_user.id, key, price, int(time.time()))
+    await log_product_event(message.from_user.id, "payment_success")
     buyer = await get_user(message.from_user.id)
     if buyer and buyer["referrer_id"]:
         ref_id = buyer["referrer_id"]; bonus_stars = max(1, int(price * 0.1))
