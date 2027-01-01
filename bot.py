@@ -2109,12 +2109,24 @@ async def on_edited(event: types.Message):
         else: sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
     else: sender = "Неизвестный пользователь"
     u = event.from_user
-    await miniapp.log_event(execute, owner_id, event.chat.id, u.id if u else 0,
+    event_id = await miniapp.log_event(execute, owner_id, event.chat.id, u.id if u and u.id else 0,
         f"@{u.username}" if u and u.username else f"ID {u.id if u else 0}",
         "edited", old_text, new_text)
-    try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>")
+    try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>",
+                                reply_markup=archive_keyboard(event_id))
     except Exception as e: log.warning("edit notify: %s", e)
     await execute("UPDATE messages SET text=$1 WHERE connection_id=$2 AND message_id=$3 AND chat_id=$4", new_text, cid, event.message_id, event.chat.id)
+
+def archive_keyboard(event_id):
+    if not APP_URL or not event_id:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="↗ Открыть запись в Vox App",
+            web_app=WebAppInfo(url=f"{APP_URL}/app?item={event_id}"),
+        )
+    ]])
+
 
 # ==================== АНТИ-УДАЛЕНИЕ ====================
 @dp.deleted_business_messages()
@@ -2127,24 +2139,25 @@ async def on_deleted(event: BusinessMessagesDeleted):
         sender = f"@{html.escape(row['username'])}" if row["username"] else f"ID: <code>{row['user_id']}</code>"
         header = f"🗑 <b>Сообщение удалено</b>\n👤 {sender}\n"
         safe_text = html.escape(row["text"]) if row["text"] else ""; media_type = row["media_type"]; media_file_id = row["media_file_id"]
-        await miniapp.log_event(execute, owner_id, event.chat.id, row["user_id"],
+        event_id = await miniapp.log_event(execute, owner_id, event.chat.id, row["user_id"],
             f"@{row['username']}" if row["username"] else f"ID {row['user_id']}",
             "deleted", row["text"], None, media_type, media_file_id)
+        keyboard = archive_keyboard(event_id)
         try:
             if not media_type:
-                if safe_text: await bot.send_message(owner_chat_id, header + f"\n<blockquote>{safe_text[:3500]}</blockquote>")
-                else: await bot.send_message(owner_chat_id, header + "\n<i>Сообщение было без текста.</i>")
+                if safe_text: await bot.send_message(owner_chat_id, header + f"\n<blockquote>{safe_text[:3500]}</blockquote>", reply_markup=keyboard)
+                else: await bot.send_message(owner_chat_id, header + "\n<i>Сообщение было без текста.</i>", reply_markup=keyboard)
             else:
                 caption = header
                 if safe_text: caption += f"\n<blockquote>{safe_text[:750]}</blockquote>"
-                if media_type == "photo": await bot.send_photo(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "video": await bot.send_video(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "document": await bot.send_document(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "voice": await bot.send_voice(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "audio": await bot.send_audio(owner_chat_id, media_file_id, caption=caption)
-                elif media_type == "video_note": await bot.send_message(owner_chat_id, header + "\n⭕️ Удалённый видеокружок:"); await bot.send_video_note(owner_chat_id, media_file_id)
-                elif media_type == "sticker": await bot.send_message(owner_chat_id, header + "\n🖼 Удалённый стикер:"); await bot.send_sticker(owner_chat_id, media_file_id)
-                else: await bot.send_message(owner_chat_id, header + "\n<i>Удалён неизвестный тип медиа.</i>")
+                if media_type == "photo": await bot.send_photo(owner_chat_id, media_file_id, caption=caption, reply_markup=keyboard)
+                elif media_type == "video": await bot.send_video(owner_chat_id, media_file_id, caption=caption, reply_markup=keyboard)
+                elif media_type == "document": await bot.send_document(owner_chat_id, media_file_id, caption=caption, reply_markup=keyboard)
+                elif media_type == "voice": await bot.send_voice(owner_chat_id, media_file_id, caption=caption, reply_markup=keyboard)
+                elif media_type == "audio": await bot.send_audio(owner_chat_id, media_file_id, caption=caption, reply_markup=keyboard)
+                elif media_type == "video_note": await bot.send_message(owner_chat_id, header + "\n⭕️ Удалённый видеокружок:", reply_markup=keyboard); await bot.send_video_note(owner_chat_id, media_file_id)
+                elif media_type == "sticker": await bot.send_message(owner_chat_id, header + "\n🖼 Удалённый стикер:", reply_markup=keyboard); await bot.send_sticker(owner_chat_id, media_file_id)
+                else: await bot.send_message(owner_chat_id, header + "\n<i>Удалён неизвестный тип медиа.</i>", reply_markup=keyboard)
         except Exception as e: log.warning("delete notify: %s", e)
         await execute("DELETE FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, msg_id, event.chat.id)
 
