@@ -99,8 +99,7 @@ function render(){
  $('#chips').style.display=tab=='del'?'flex':'none';
  $('#chips').innerHTML=CH.map(([k,t])=>`<div class="chip ${flt==k?'on':''}" onclick="flt='${k}';render()">${t}</div>`).join('');
  $('#nav').innerHTML=TABS.map(([k,i,t])=>`<a class="${tab==k?'on':''}" onclick="tab='${k}';tg.HapticFeedback.impactOccurred('light');render();scrollTo(0,0)"><span>${i}</span>${t}</a>`).join('');
- $('#v').innerHTML=(lst&&!D.ok)?'<div class="empty">🔒 Подписка закончилась<br>Продли в боте: /buy</div>'
-  :tab=='del'?list('deleted'):tab=='edit'?list('edited'):tab=='stats'?stats():prof()}
+ $('#v').innerHTML=tab=='del'?list('deleted'):tab=='edit'?list('edited'):tab=='stats'?stats():prof()}
 $('#q').oninput=e=>{q=e.target.value.toLowerCase();render()};
 fetch(`/api/data?auth=${A}`).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{D=d;render()})
  .catch(()=>{$('#v').innerHTML='<div class="empty">Открой приложение через бота 🙂</div>'});
