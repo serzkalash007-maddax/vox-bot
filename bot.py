@@ -576,7 +576,7 @@ async def admin_stats_text():
     paid = "FROM payments WHERE COALESCE(refunded,0)=0"
     total = await count("SELECT COUNT(*) FROM users")
     today = await count("SELECT COUNT(*) FROM users WHERE joined >= $1", day)
-    active = await count("SELECT COUNT(*) FROM users WHERE sub_days > 0")
+    active = await count("SELECT COUNT(*) FROM users WHERE sub_days > 0 OR trial_expires_at > $1", int(time.time()))
     banned = await count("SELECT COUNT(*) FROM users WHERE banned=1")
     conns = await count("SELECT COUNT(*) FROM connections WHERE enabled=1")
     msgs = await count("SELECT COUNT(*) FROM messages")
@@ -635,10 +635,18 @@ def kb_admin_back(data=None):
     rows.append([btn("‹ В панель", "ad:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+async def admin_funnel_text():
+    names = [("user_started", "Запустили бота"), ("account_connected", "Подключили аккаунт"), ("app_opened", "Открыли Vox App"), ("archive_event_seen", "Увидели записи архива"), ("event_saved", "Сохранено событий"), ("trial_expired", "Триал закончился"), ("payment_clicked", "Нажали оплату"), ("payment_success", "Оплатили")]
+    rows = await fetchall("SELECT event_name, COUNT(DISTINCT user_id) AS users FROM product_events GROUP BY event_name")
+    counts = {r["event_name"]: r["users"] for r in rows}
+    body = "\\n".join(f"{label}: <b>{counts.get(key, 0)}</b>" for key, label in names)
+    return "📊 <b>Воронка Vox</b>\\n\\n" + body + "\\n\\n<i>Считаются уникальные пользователи. Тексты переписок в аналитику не попадают.</i>"
+
 def kb_admin():
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn("👥 Пользователи", "ad:users:0"), btn("💳 Платежи", "ad:payments:0")],
-        [btn("📈 Статистика", "ad:stats"), btn("🎫 Тикеты", "ad:tickets")],
+        [btn("📈 Статистика", "ad:stats"), btn("📊 Воронка", "ad:funnel")],
+        [btn("🎫 Тикеты", "ad:tickets")],
         [btn("🎟 Промокоды", "ad:promos"), btn("📋 Журнал", "ad:logs:0")],
         [btn("📣 Рассылка", "ad:broadcast", "primary")],
         [btn("💾 Бэкап", "ad:backup"), btn("⚙️ Система", "ad:system")],
@@ -653,12 +661,12 @@ async def admin_home_text():
     return await admin_stats_text()
 
 async def admin_users_page(page: int = 0):
-    page=max(0,page); rows=await fetchall("SELECT user_id, username, first_name, sub_days, banned FROM users ORDER BY joined DESC NULLS LAST LIMIT 10 OFFSET $1", page*10)
+    page=max(0,page); rows=await fetchall("SELECT user_id, username, first_name, sub_days, banned, trial_expires_at FROM users ORDER BY joined DESC NULLS LAST LIMIT 10 OFFSET $1", page*10)
     lines=[f"👥 <b>Пользователи · страница {page+1}</b>", ""]
     kb=[]
     for r in rows:
         name=(r['first_name'] or r['username'] or 'Без имени')
-        status='🚫' if r['banned'] else ('💎' if r['sub_days']>0 else '▫️')
+        status='🚫' if r['banned'] else ('💎' if r['sub_days']>0 else ('🎁' if r['trial_expires_at'] and r['trial_expires_at']>int(time.time()) else '▫️'))
         lines.append(f"{status} <b>{html.escape(str(name)[:28])}</b> · <code>{r['user_id']}</code> · {r['sub_days']} дн.")
         kb.append([InlineKeyboardButton(text=f"{status} {str(name)[:22]} · {r['user_id']}", callback_data=f"ad:user:{r['user_id']}")])
     if not rows: lines.append("Пользователей пока нет.")
@@ -674,7 +682,7 @@ async def admin_user_card(uid: int):
     if not r: return "Пользователь не найден.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="‹ К пользователям",callback_data="ad:users:0")]])
     name=html.escape(r['first_name'] or '—'); uname='@'+html.escape(r['username']) if r['username'] else '—'
     text=(f"👤 <b>Пользователь</b>\n\nID: <code>{uid}</code>\nИмя: {name}\nUsername: {uname}\n"
-          f"Подписка: <b>{r['sub_days']} дн.</b>\nБлокировка: {'🚫 Да' if r['banned'] else '✅ Нет'}\n"
+          f"Подписка: <b>{r['sub_days']} дн.</b>\nПробный период: <b>{_fmt_duration(max(0,(r['trial_expires_at'] or 0)-int(time.time()))) if r['trial_expires_at'] and r['trial_expires_at']>int(time.time()) else 'не активен'}</b>\nБлокировка: {'🚫 Да' if r['banned'] else '✅ Нет'}\n"
           f"Баланс: {r['stars_balance']} ⭐")
     toggle="Разблокировать" if r['banned'] else "Заблокировать"
     kb=InlineKeyboardMarkup(inline_keyboard=[
@@ -1100,6 +1108,8 @@ async def cb_admin_panel(cb: CallbackQuery):
             t,k=await admin_logs_page(int(parts[2])); await show(cb, t,reply_markup=k)
         elif act=="stats":
             await show(cb, await admin_extended_stats(), reply_markup=kb_admin_back("ad:stats"))
+        elif act=="funnel":
+            await show(cb, await admin_funnel_text(), reply_markup=kb_admin_back("ad:funnel"))
         elif act=="tickets":
             await show(cb, await admin_tickets_text(), reply_markup=kb_admin_back("ad:tickets"))
         elif act=="system":
