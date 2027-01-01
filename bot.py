@@ -215,7 +215,8 @@ async def db_init():
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS connection_id TEXT",
             "UPDATE messages SET connection_id='legacy' WHERE connection_id IS NULL",
             "ALTER TABLE messages ALTER COLUMN connection_id SET NOT NULL",
-            "DO $ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='messages'::regclass AND conname='messages_pkey') THEN ALTER TABLE messages DROP CONSTRAINT messages_pkey; END IF; ALTER TABLE messages ADD CONSTRAINT messages_pkey PRIMARY KEY (connection_id, chat_id, message_id); END $",
+            "ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_pkey",
+            "ALTER TABLE messages ADD CONSTRAINT messages_pkey PRIMARY KEY (connection_id, chat_id, message_id)",
             "CREATE TABLE IF NOT EXISTS product_events (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, event_name TEXT NOT NULL, ts BIGINT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS product_events_user_event ON product_events (event_name, user_id)",
             "CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY, days INTEGER, max_uses INTEGER, used INTEGER DEFAULT 0, created BIGINT)",
@@ -639,8 +640,8 @@ async def admin_funnel_text():
     names = [("user_started", "Запустили бота"), ("account_connected", "Подключили аккаунт"), ("app_opened", "Открыли Vox App"), ("archive_event_seen", "Увидели записи архива"), ("event_saved", "Сохранено событий"), ("trial_expired", "Триал закончился"), ("payment_clicked", "Нажали оплату"), ("payment_success", "Оплатили")]
     rows = await fetchall("SELECT event_name, COUNT(DISTINCT user_id) AS users FROM product_events GROUP BY event_name")
     counts = {r["event_name"]: r["users"] for r in rows}
-    body = "\\n".join(f"{label}: <b>{counts.get(key, 0)}</b>" for key, label in names)
-    return "📊 <b>Воронка Vox</b>\\n\\n" + body + "\\n\\n<i>Считаются уникальные пользователи. Тексты переписок в аналитику не попадают.</i>"
+    body = "\n".join(f"{label}: <b>{counts.get(key, 0)}</b>" for key, label in names)
+    return "📊 <b>Воронка Vox</b>\n\n" + body + "\n\n<i>Считаются уникальные пользователи. Тексты переписок в аналитику не попадают.</i>"
 
 def kb_admin():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -769,8 +770,8 @@ async def cmd_funnel(message: Message):
     names = ["user_started", "account_connected", "app_opened", "archive_opened", "archive_event_seen", "event_saved", "trial_expired", "payment_clicked", "payment_success"]
     rows = await fetchall("SELECT event_name, COUNT(DISTINCT user_id) AS users FROM product_events GROUP BY event_name")
     counts = {r["event_name"]: r["users"] for r in rows}
-    body = "\\n".join(f"• {name}: <b>{counts.get(name, 0)}</b>" for name in names)
-    await message.answer("📊 <b>Воронка Vox</b>\\n\\n" + body + "\\n\\nУчитываются уникальные пользователи. Содержимое переписок не собирается в аналитике.")
+    body = "\n".join(f"• {name}: <b>{counts.get(name, 0)}</b>" for name in names)
+    await message.answer("📊 <b>Воронка Vox</b>\n\n" + body + "\n\nУчитываются уникальные пользователи. Содержимое переписок не собирается в аналитике.")
 
 @dp.message(Command("promos"))
 async def cmd_promos(message: Message):
