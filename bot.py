@@ -808,7 +808,7 @@ async def cmd_start(message: Message):
     await log_product_event(message.from_user.id, "user_started")
     trial_row = await get_user(message.from_user.id)
     trial_active = bool(trial_row and trial_row["trial_expires_at"] and trial_row["trial_expires_at"] > int(time.time()))
-    hello_bonus = f"🎁 Твой пробный доступ активен ещё <b>{_fmt_duration(trial_row['trial_expires_at'] - int(time.time()))}</b> (всего 72 часа с первого запуска).\\n\\n" if trial_active else ""
+    hello_bonus = f"🎁 Твой пробный доступ активен ещё <b>{_fmt_duration(trial_row['trial_expires_at'] - int(time.time()))}</b> (всего 72 часа с первого запуска).\n\n" if trial_active else ""
     if bonus and ref:
         await message.answer("🎉 Ты пришёл по приглашению! Вам обоим +1 день подписки.")
         try: await bot.send_message(ref, "🎉 По твоей ссылке зашёл новый пользователь! +1 день.")
