@@ -222,6 +222,8 @@ async def db_init():
             "CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY, days INTEGER, max_uses INTEGER, used INTEGER DEFAULT 0, created BIGINT)",
             "CREATE TABLE IF NOT EXISTS promo_claims (code TEXT, user_id BIGINT, ts BIGINT, PRIMARY KEY (code, user_id))",
             "CREATE TABLE IF NOT EXISTS admin_actions (id BIGSERIAL PRIMARY KEY, admin_id BIGINT NOT NULL, action TEXT NOT NULL, target TEXT, details TEXT, ts BIGINT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS marketing_attribution (user_id BIGINT PRIMARY KEY, source TEXT NOT NULL, created_at BIGINT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS marketing_attribution_source ON marketing_attribution (source)",
         ]
         for m in migrations:
             await c.execute(m)
@@ -249,6 +251,18 @@ async def log_product_event(uid: int, event_name: str):
         await execute("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3)", uid, event_name, int(time.time()))
     except Exception as e:
         log.warning("product event %s: %s", event_name, e)
+
+async def record_marketing_source(uid: int, source: str):
+    """Сохраняет первый рекламный источник пользователя; повторные старты его не перезаписывают."""
+    if not re.fullmatch(r"[a-z0-9_-]{1,40}", source or ""):
+        return
+    try:
+        await execute(
+            "INSERT INTO marketing_attribution (user_id, source, created_at) VALUES ($1,$2,$3) ON CONFLICT (user_id) DO NOTHING",
+            uid, source, int(time.time()),
+        )
+    except Exception as e:
+        log.warning("marketing attribution: %s", e)
 
 async def get_user(uid):
     return await fetchrow("SELECT * FROM users WHERE user_id=$1", uid)
@@ -774,6 +788,27 @@ async def cmd_funnel(message: Message):
     body = "\n".join(f"• {name}: <b>{counts.get(name, 0)}</b>" for name in names)
     await message.answer("📊 <b>Воронка Vox</b>\n\n" + body + "\n\nУчитываются уникальные пользователи. Содержимое переписок не собирается в аналитике.")
 
+@dp.message(Command("marketing"))
+async def cmd_marketing(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    rows = await fetchall(
+        """SELECT a.source, COUNT(*) AS starts,
+                  COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM connections c WHERE c.owner_id=a.user_id AND c.enabled=1)) AS connected,
+                  COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM payments p WHERE p.user_id=a.user_id AND p.refunded=0)) AS buyers
+           FROM marketing_attribution a GROUP BY a.source ORDER BY starts DESC"""
+    )
+    body = "\n".join(
+        f"• <b>{html.escape(r['source'])}</b>: запуски {r['starts']} · подключили {r['connected']} · оплатили {r['buyers']}"
+        for r in rows
+    ) or "Пока нет переходов с рекламными метками."
+    links = "\n".join(
+        f"{name}: https://t.me/{BOT_USERNAME}?start=src_{slug}"
+        for slug, name in [("tiktok", "TikTok"), ("tgchat", "Рекламные чаты"), ("channel", "Telegram-канал"), ("review", "Обзор"), ("shorts", "YouTube Shorts")]
+    )
+    await message.answer("📣 <b>Маркетинг Vox</b>\n\n" + body + "\n\n<b>Ссылки для рекламы:</b>\n" + links)
+
+
 @dp.message(Command("promos"))
 async def cmd_promos(message: Message):
     if message.from_user.id != ADMIN_ID: return
@@ -805,6 +840,8 @@ async def cmd_start(message: Message):
     if len(args) > 1 and args[1].startswith("FREE_"):
         await add_user(message.from_user)
         await message.answer(await claim_promo(message.from_user.id, args[1]))
+    if len(args) > 1 and args[1].startswith("src_"):
+        await record_marketing_source(message.from_user.id, args[1][4:])
     bonus = await add_user(message.from_user, referrer_id=ref)
     await log_product_event(message.from_user.id, "user_started")
     trial_row = await get_user(message.from_user.id)
