@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS messages (
     media_file_id TEXT,
     from_owner INTEGER DEFAULT 0,
     date BIGINT,
-    PRIMARY KEY (message_id, chat_id)
+    PRIMARY KEY (connection_id, chat_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS settings (
     connection_id TEXT,
@@ -212,7 +212,12 @@ async def db_init():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expired_notified INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_started_at BIGINT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expires_at BIGINT",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expired_notified INTEGER DEFAULT 0",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS connection_id TEXT",
+            "UPDATE messages SET connection_id='legacy' WHERE connection_id IS NULL",
+            "ALTER TABLE messages ALTER COLUMN connection_id SET NOT NULL",
+            "DO $ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='messages'::regclass AND conname='messages_pkey') THEN ALTER TABLE messages DROP CONSTRAINT messages_pkey; END IF; ALTER TABLE messages ADD CONSTRAINT messages_pkey PRIMARY KEY (connection_id, chat_id, message_id); END $",
+            "CREATE TABLE IF NOT EXISTS product_events (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, event_name TEXT NOT NULL, ts BIGINT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS product_events_user_event ON product_events (event_name, user_id)",
             "CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY, days INTEGER, max_uses INTEGER, used INTEGER DEFAULT 0, created BIGINT)",
             "CREATE TABLE IF NOT EXISTS promo_claims (code TEXT, user_id BIGINT, ts BIGINT, PRIMARY KEY (code, user_id))",
             "CREATE TABLE IF NOT EXISTS admin_actions (id BIGSERIAL PRIMARY KEY, admin_id BIGINT NOT NULL, action TEXT NOT NULL, target TEXT, details TEXT, ts BIGINT NOT NULL)",
@@ -241,6 +246,12 @@ async def execute(sql, *args):
     async with pool.acquire() as c:
         return await c.execute(sql, *args)
 
+async def log_product_event(uid: int, event_name: str):
+    try:
+        await execute("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3)", uid, event_name, int(time.time()))
+    except Exception as e:
+        log.warning("product event %s: %s", event_name, e)
+
 async def get_user(uid):
     return await fetchrow("SELECT * FROM users WHERE user_id=$1", uid)
 
@@ -252,13 +263,16 @@ async def add_user(user: types.User = None, uid: int = None, referrer_id=None) -
         if user:
             await execute("UPDATE users SET username=$1, first_name=$2 WHERE user_id=$3", user.username, user.first_name, uid)
         return False
-    await execute(
-        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance, last_bonus)
-           VALUES ($1,$2,$3,$4,$5,$6,0,0,0) ON CONFLICT (user_id) DO NOTHING""",
-        uid, user.username if user else None, user.first_name if user else None, 0, referrer_id, int(time.time()),
-    )
     now = int(time.time())
-    await execute("UPDATE users SET trial_started_at=$1, trial_expires_at=$2 WHERE user_id=$3 AND trial_started_at IS NULL", now, now + TRIAL_SECONDS, uid)
+    inserted = await fetchrow(
+        """INSERT INTO users (user_id, username, first_name, sub_days, referrer_id, joined, banned, stars_balance, last_bonus, trial_started_at, trial_expires_at)
+           VALUES ($1,$2,$3,0,$4,$5,0,0,0,$6,$7) ON CONFLICT (user_id) DO NOTHING RETURNING user_id""",
+        uid, user.username if user else None, user.first_name if user else None, referrer_id, now, now, now + TRIAL_SECONDS,
+    )
+    if not inserted:
+        if user:
+            await execute("UPDATE users SET username=$1, first_name=$2 WHERE user_id=$3", user.username, user.first_name, uid)
+        return False
     if referrer_id and await get_user(referrer_id):
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", referrer_id)
         await execute("UPDATE users SET sub_days=sub_days+1 WHERE user_id=$1", uid)
@@ -442,6 +456,8 @@ async def main_menu_text(user: types.User) -> str:
     elif days >= 36500: sub = "♾️ навсегда"
     elif days > 0: sub = f"✅ {days} дн."
     else: sub = "❌ не активна"
+    trial_left = max(0, (row["trial_expires_at"] or 0) - int(time.time())) if row else 0
+    if trial_left: sub = f"🎁 пробный период · {_fmt_duration(trial_left)}"
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", user.id)
     link = "🟢 подключён" if conn and conn["enabled"] == 1 else "🔴 не подключён"
     return (f"✨ <b>VOX · Главное меню</b>\n\n"
@@ -502,6 +518,17 @@ def kb_plans():
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 # ==================== ПРОФИЛЬ / АДМИНКА ====================
+def _fmt_duration(seconds):
+    seconds = max(0, int(seconds))
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes = seconds // 60
+    parts = []
+    if days: parts.append(f"{days} дн.")
+    if hours: parts.append(f"{hours} ч.")
+    if minutes and not days: parts.append(f"{minutes} мин.")
+    return " ".join(parts) or "меньше минуты"
+
 def progress_bar(days, total=30):
     if days >= 36500: return "♾️ навсегда"
     filled = max(0, min(10, round((days / total) * 10))) if total else 0
@@ -519,11 +546,14 @@ async def user_profile_text(uid: int, user: types.User = None):
     last_bonus = row["last_bonus"] if row else 0
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", uid)
     connected = "✅ подключён" if conn and conn["enabled"] == 1 else "❌ не подключён"
-    sub_status = "✅ активна" if days > 0 or uid == ADMIN_ID else "❌ закончилась"
+    trial_left = max(0, (row["trial_expires_at"] or 0) - int(time.time())) if row else 0
+    trial_active = trial_left > 0
+    sub_status = "👑 админ-доступ" if uid == ADMIN_ID else ("🎁 пробный период" if trial_active else ("✅ активна" if days > 0 else "❌ закончилась"))
     if uid == ADMIN_ID: days_text, bar = "админ-доступ", "👑 безлимит"
     elif days >= 36500: days_text, bar = "навсегда", "♾️ навсегда"
+    elif trial_active: days_text, bar = _fmt_duration(trial_left), progress_bar(3, 3)
     else: days_text, bar = f"{days} дн.", progress_bar(days, 30)
-    trial_note = "\n🎁 Сейчас у тебя пробный доступ на 3 дня (72 часа)." if (days == 1 and uid != ADMIN_ID) else ""
+    trial_note = "\n🎁 Пробный доступ длится ровно 72 часа с момента запуска." if trial_active else ""
     uname = user.username if user and user.username else (row["username"] if row and row["username"] else "—")
     can_claim = "✅ Доступен" if (int(time.time()) - (last_bonus or 0)) >= 86400 else "⏳ Ждать 24ч"
     return (
@@ -759,6 +789,8 @@ async def cmd_start(message: Message):
         await add_user(message.from_user)
         await message.answer(await claim_promo(message.from_user.id, args[1]))
     bonus = await add_user(message.from_user, referrer_id=ref)
+    if not existed:
+        await log_product_event(message.from_user.id, "user_started")
     hello_bonus = f"🎁 Я выдал тебе <b>{TRIAL_DAYS} дня (72 часа) пробного доступа</b>.\n\n" if not existed else ""
     if bonus and ref:
         await message.answer("🎉 Ты пришёл по приглашению! Вам обоим +1 день подписки.")
@@ -909,6 +941,7 @@ async def cb_buy_open(cb: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("buy_"))
 async def cb_buy_plan(cb: CallbackQuery):
+    await log_product_event(cb.from_user.id, "payment_clicked")
     key = cb.data[4:]
     if key not in PLANS: return await cb.answer()
     title, days, price = PLANS[key]
@@ -1214,6 +1247,8 @@ async def cmd_broadcast(message: Message):
 async def on_business_connection(bc: BusinessConnection):
     await save_connection(bc)
     await add_user(bc.user)
+    if getattr(bc, "is_enabled", True):
+        await log_product_event(bc.user.id, "account_connected")
     try:
         if getattr(bc, "is_enabled", True):
             await bot.send_message(bc.user_chat_id, "✅ <b>Vox подключён!</b>\n\nНапиши <code>.ping</code> в любом личном чате.\nКоманды: <code>.help</code>")
@@ -1249,7 +1284,7 @@ async def on_business_message(message: types.Message):
     await execute(
         """INSERT INTO messages (message_id, chat_id, connection_id, user_id, username, text, media_type, media_file_id, from_owner, date)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-           ON CONFLICT (message_id, chat_id) DO UPDATE SET text=EXCLUDED.text, media_type=EXCLUDED.media_type, media_file_id=EXCLUDED.media_file_id""",
+           ON CONFLICT (connection_id, chat_id, message_id) DO UPDATE SET text=EXCLUDED.text, media_type=EXCLUDED.media_type, media_file_id=EXCLUDED.media_file_id""",
         message.message_id, message.chat.id, cid, message.from_user.id, message.from_user.username, text, m_type, m_file, 1 if is_owner else 0, int(message.date.timestamp()),
     )
 
@@ -1808,7 +1843,7 @@ async def handle_business_command(message: types.Message, cid, owner_id, owner_c
         ids = [r["message_id"] for r in rows] + [message.message_id]
         try:
             await bot.delete_business_messages(business_connection_id=cid, message_ids=ids)
-            await execute("DELETE FROM messages WHERE chat_id=$1 AND message_id = ANY($2::bigint[])", chat_id, ids)
+            await execute("DELETE FROM messages WHERE connection_id=$1 AND chat_id=$2 AND message_id = ANY($3::bigint[])", cid, chat_id, ids)
         except Exception as e: await edit(f"⚠️ {e}")
 
     # ==================== НОВЫЕ УТИЛИТЫ ====================
@@ -2032,7 +2067,7 @@ async def on_edited(event: types.Message):
     cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
     if event.from_user and event.from_user.id == owner_id: return
     if not await sub_ok(owner_id): return
-    row = await fetchrow("SELECT text FROM messages WHERE message_id=$1 AND chat_id=$2", event.message_id, event.chat.id)
+    row = await fetchrow("SELECT text FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, event.message_id, event.chat.id)
     if not row: return
     old_text = row["text"]; new_text = event.text or event.caption or "(медиа без текста)"
     if old_text == new_text: return
@@ -2047,7 +2082,7 @@ async def on_edited(event: types.Message):
         "edited", old_text, new_text)
     try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>")
     except Exception as e: log.warning("edit notify: %s", e)
-    await execute("UPDATE messages SET text=$1 WHERE message_id=$2 AND chat_id=$3", new_text, event.message_id, event.chat.id)
+    await execute("UPDATE messages SET text=$1 WHERE connection_id=$2 AND message_id=$3 AND chat_id=$4", new_text, cid, event.message_id, event.chat.id)
 
 # ==================== АНТИ-УДАЛЕНИЕ ====================
 @dp.deleted_business_messages()
@@ -2055,7 +2090,7 @@ async def on_deleted(event: BusinessMessagesDeleted):
     cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
     if not await sub_ok(owner_id): return
     for msg_id in event.message_ids:
-        row = await fetchrow("SELECT text, media_type, media_file_id, user_id, username, from_owner FROM messages WHERE message_id=$1 AND chat_id=$2", msg_id, event.chat.id)
+        row = await fetchrow("SELECT text, media_type, media_file_id, user_id, username, from_owner FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, msg_id, event.chat.id)
         if not row or row["from_owner"]: continue
         sender = f"@{html.escape(row['username'])}" if row["username"] else f"ID: <code>{row['user_id']}</code>"
         header = f"🗑 <b>Сообщение удалено</b>\n👤 {sender}\n"
@@ -2079,7 +2114,7 @@ async def on_deleted(event: BusinessMessagesDeleted):
                 elif media_type == "sticker": await bot.send_message(owner_chat_id, header + "\n🖼 Удалённый стикер:"); await bot.send_sticker(owner_chat_id, media_file_id)
                 else: await bot.send_message(owner_chat_id, header + "\n<i>Удалён неизвестный тип медиа.</i>")
         except Exception as e: log.warning("delete notify: %s", e)
-        await execute("DELETE FROM messages WHERE message_id=$1 AND chat_id=$2", msg_id, event.chat.id)
+        await execute("DELETE FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, msg_id, event.chat.id)
 
 # ==================== БЭКАП И ОПОВЕЩЕНИЯ АДМИНУ ====================
 BACKUP_SKIP = {"messages", "vox_log"}  # кэш сообщений и архив пользователей в копию не кладём
@@ -2161,7 +2196,8 @@ async def daily_sub_decrement():
                 await set_set("_sys", 0, "last_decrement", today)
             expired = await fetchall("UPDATE users SET trial_expired_notified=1 WHERE trial_expires_at IS NOT NULL AND trial_expires_at <= $1 AND trial_expired_notified=0 RETURNING user_id", int(time.time()))
             for row in expired:
-                try: await bot.send_message(row["user_id"], "⏳ <b>Пробный период Vox закончился</b>\\n\\nАрхив остаётся доступен. Чтобы продолжить мониторинг, выбери подписку: /buy")
+                await log_product_event(row["user_id"], "trial_expired")
+                try: await bot.send_message(row["user_id"], "⏳ <b>Пробный период Vox закончился</b>\n\nАрхив остаётся доступен. Чтобы продолжить мониторинг, выбери подписку: /buy")
                 except Exception: pass
                 await asyncio.sleep(0.05)
         except Exception as e: log.warning("subscription decrement: %s", e)
