@@ -31,13 +31,14 @@ async def log_event(execute, owner_id, chat_id, user_id, name, kind, text,
                     new_text=None, media_type=None, file_id=None):
     """kind: 'deleted' или 'edited'"""
     try:
-        await execute(
+        row = await fetchrow(
             """INSERT INTO vox_log (owner_id, chat_id, user_id, name, kind, text, new_text,
                                     media_type, media_file_id, ts)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id""",
             owner_id, chat_id, user_id, name, kind, text, new_text, media_type, file_id, int(time.time()),
         )
         await execute("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3)", owner_id, "event_saved", int(time.time()))
+        return row["id"]
     except Exception as e:
         print("[miniapp] log_event error:", e)
 
