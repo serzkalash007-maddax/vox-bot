@@ -285,9 +285,9 @@ async def save_connection(bc: BusinessConnection):
     )
 
 async def owner_of(connection_id: str):
-    row = await fetchrow("SELECT owner_id, owner_chat_id FROM connections WHERE connection_id=$1", connection_id)
+    row = await fetchrow("SELECT owner_id, owner_chat_id FROM connections WHERE connection_id=$1 AND enabled=1", connection_id)
     if row: return row["owner_id"], row["owner_chat_id"]
-    return ADMIN_ID, ADMIN_ID
+    return None, None
 
 async def sub_ok(owner_id: int) -> bool:
     if not REQUIRE_SUB or owner_id == ADMIN_ID: return True
@@ -455,7 +455,7 @@ async def main_menu_text(user: types.User) -> str:
     elif days > 0: sub = f"✅ {days} дн."
     else: sub = "❌ не активна"
     trial_left = max(0, (row["trial_expires_at"] or 0) - int(time.time())) if row else 0
-    if trial_left: sub = f"🎁 пробный период · {_fmt_duration(trial_left)}"
+    if days <= 0 and trial_left: sub = f"🎁 пробный период · {_fmt_duration(trial_left)}"
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", user.id)
     link = "🟢 подключён" if conn and conn["enabled"] == 1 else "🔴 не подключён"
     return (f"✨ <b>VOX · Главное меню</b>\n\n"
@@ -545,10 +545,11 @@ async def user_profile_text(uid: int, user: types.User = None):
     conn = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", uid)
     connected = "✅ подключён" if conn and conn["enabled"] == 1 else "❌ не подключён"
     trial_left = max(0, (row["trial_expires_at"] or 0) - int(time.time())) if row else 0
-    trial_active = trial_left > 0
-    sub_status = "👑 админ-доступ" if uid == ADMIN_ID else ("🎁 пробный период" if trial_active else ("✅ активна" if days > 0 else "❌ закончилась"))
+    trial_active = trial_left > 0 and days <= 0
+    sub_status = "👑 админ-доступ" if uid == ADMIN_ID else ("✅ активна" if days > 0 else ("🎁 пробный период" if trial_active else "❌ закончилась"))
     if uid == ADMIN_ID: days_text, bar = "админ-доступ", "👑 безлимит"
     elif days >= 36500: days_text, bar = "навсегда", "♾️ навсегда"
+    elif days > 0: days_text, bar = f"{days} дн.", progress_bar(days, 30)
     elif trial_active: days_text, bar = _fmt_duration(trial_left), progress_bar(3, 3)
     else: days_text, bar = f"{days} дн.", progress_bar(days, 30)
     trial_note = "\n🎁 Пробный доступ длится ровно 72 часа с момента запуска." if trial_active else ""
@@ -939,8 +940,7 @@ async def cb_menu(cb: CallbackQuery):
 async def cb_conn_check(cb: CallbackQuery):
     row = await fetchrow("SELECT enabled FROM connections WHERE owner_id=$1 ORDER BY enabled DESC LIMIT 1", cb.from_user.id)
     if row and row["enabled"] == 1:
-        user = await get_user(cb.from_user.id); days = user["sub_days"] if user else 0
-        txt = "✅ Vox подключён и готов. Напиши .ping в личном чате." if days > 0 or cb.from_user.id == ADMIN_ID else "✅ Vox подключён, но подписка закончилась. Продли доступ: /buy"
+        txt = "✅ Vox подключён и готов. Напиши .ping в личном чате." if await sub_ok(cb.from_user.id) else "✅ Vox подключён, но доступ закончился. Продли подписку: /buy"
     else:
         txt = f"❌ Не подключён.\nНастройки → Изменить профиль → Автоматизация чатов → @{BOT_USERNAME}"
     await cb.answer(txt, show_alert=True)
@@ -1296,7 +1296,7 @@ TOD_DARE = ["Отправь последнее фото из галереи.", "
 async def on_business_message(message: types.Message):
     cid = message.business_connection_id
     owner_id, owner_chat_id = await owner_of(cid)
-    if not message.from_user: return
+    if owner_id is None or not message.from_user: return
     is_owner = message.from_user.id == owner_id
     text = message.text or message.caption
 
@@ -2097,13 +2097,27 @@ async def cb_priv_del_yes(cb: CallbackQuery):
 @dp.edited_business_message()
 async def on_edited(event: types.Message):
     cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
+    if owner_id is None: return
     if event.from_user and event.from_user.id == owner_id: return
     if not await sub_ok(owner_id): return
-    row = await fetchrow("SELECT text FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, event.message_id, event.chat.id)
+    row = await fetchrow("SELECT text, media_type, media_file_id FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, event.message_id, event.chat.id)
     if not row: return
-    old_text = row["text"]; new_text = event.text or event.caption or "(медиа без текста)"
-    if old_text == new_text: return
-    safe_old = html.escape(old_text) if old_text else "(текст отсутствовал)"; safe_new = html.escape(new_text)
+    old_text = row["text"]
+    new_text = event.text or event.caption
+    new_media_type = new_media_file = None
+    if event.photo: new_media_type, new_media_file = "photo", event.photo[-1].file_id
+    elif event.video: new_media_type, new_media_file = "video", event.video.file_id
+    elif event.video_note: new_media_type, new_media_file = "video_note", event.video_note.file_id
+    elif event.document: new_media_type, new_media_file = "document", event.document.file_id
+    elif event.voice: new_media_type, new_media_file = "voice", event.voice.file_id
+    elif event.audio: new_media_type, new_media_file = "audio", event.audio.file_id
+    elif event.sticker: new_media_type, new_media_file = "sticker", event.sticker.file_id
+    media_changed = (row["media_type"], row["media_file_id"]) != (new_media_type, new_media_file)
+    text_changed = old_text != new_text
+    if not text_changed and not media_changed: return
+    old_display = old_text or ("(старое медиа)" if row["media_type"] else "(текст отсутствовал)")
+    new_display = new_text or ("(новое медиа)" if new_media_type else "(текст отсутствует)")
+    safe_old = html.escape(old_display); safe_new = html.escape(new_display)
     if event.from_user:
         if event.from_user.username: sender = f"@{html.escape(event.from_user.username)} ({html.escape(event.from_user.first_name or '')})"
         else: sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
@@ -2111,11 +2125,12 @@ async def on_edited(event: types.Message):
     u = event.from_user
     event_id = await miniapp.log_event(execute, fetchrow, owner_id, event.chat.id, u.id if u and u.id else 0,
         f"@{u.username}" if u and u.username else f"ID {u.id if u else 0}",
-        "edited", old_text, new_text)
+        "edited", old_display, new_display, row["media_type"], row["media_file_id"])
     try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>",
                                 reply_markup=archive_keyboard(event_id))
     except Exception as e: log.warning("edit notify: %s", e)
-    await execute("UPDATE messages SET text=$1 WHERE connection_id=$2 AND message_id=$3 AND chat_id=$4", new_text, cid, event.message_id, event.chat.id)
+    await execute("UPDATE messages SET text=$1, media_type=$2, media_file_id=$3 WHERE connection_id=$4 AND message_id=$5 AND chat_id=$6",
+                  new_text, new_media_type, new_media_file, cid, event.message_id, event.chat.id)
 
 def archive_keyboard(event_id):
     if not APP_URL or not event_id:
@@ -2132,7 +2147,7 @@ def archive_keyboard(event_id):
 @dp.deleted_business_messages()
 async def on_deleted(event: BusinessMessagesDeleted):
     cid = event.business_connection_id; owner_id, owner_chat_id = await owner_of(cid)
-    if not await sub_ok(owner_id): return
+    if owner_id is None or not await sub_ok(owner_id): return
     for msg_id in event.message_ids:
         row = await fetchrow("SELECT text, media_type, media_file_id, user_id, username, from_owner FROM messages WHERE connection_id=$1 AND message_id=$2 AND chat_id=$3", cid, msg_id, event.chat.id)
         if not row or row["from_owner"]: continue
