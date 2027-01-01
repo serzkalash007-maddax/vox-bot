@@ -61,6 +61,7 @@ let D=null,tab='del',flt='all',q='';
 const TABS=[['del','🗑','Удалённые'],['edit','✏️','Правки'],['stats','📊','Статистика'],['me','👤','Профиль']];
 const CH=[['all','Все'],['photo','🖼 Фото'],['video','🎬 Видео'],['voice','🎙 Голос'],['text','💬 Текст']];
 const U=id=>`/api/media?auth=${A}&id=${id}`;
+function trialText(s){if(!s)return'';const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return `${h} ч. ${m} мин.`}
 function fail(e){e.outerHTML='<div class="old">⚠️ Файл не загрузился: он больше 20 МБ или устарел. Он сохранён в чате с ботом.</div>'}
 function del(id){tg.showConfirm('Удалить из архива?',async ok=>{if(!ok)return;const r=await fetch(`/api/delete?auth=${A}&id=${id}`,{method:'POST'});if(r.ok){D.items=D.items.filter(x=>x.id!=id);render()}})}
 function clearAll(){tg.showConfirm('Удалить ВЕСЬ архив? Это нельзя отменить.',async ok=>{if(!ok)return;await fetch(`/api/delete?auth=${A}&id=all`,{method:'POST'});D.items=[];D.stats={deleted:0,edited:0,media:0,days:{},top:[]};render()})}
@@ -88,7 +89,7 @@ function stats(){const s=D.stats,n=Math.floor(Date.now()/864e5),days=[];
  <h4>Кто чаще удаляет</h4><div class="card">${s.top.map(t=>`<div class="row"><span>${esc(t.name)}</span><b>${t.c}</b></div>`).join('')||'<div class="empty">—</div>'}</div>`}
 function prof(){const l=`https://t.me/${D.bot}?start=${D.uid}`;
  return`<div class="card"><h3>👤 ${esc(D.name)}</h3>
- <div class="row"><span>Подписка</span><b>${D.days>=36500?'♾️ навсегда':D.days+' дн.'}</b></div>
+ <div class="row"><span>Подписка</span><b>${D.trial_left>0?'🎁 '+trialText(D.trial_left):(D.days>=36500?'♾️ навсегда':D.days+' дн.')}</b></div>
  <div class="row"><span>Баланс</span><b>${D.stars} ⭐</b></div></div>
  <div class="card"><b>🤝 Реферальная ссылка</b><p class="mono">${l}</p>
  <button onclick="navigator.clipboard.writeText('${l}');tg.HapticFeedback.notificationOccurred('success');tg.showAlert('Скопировано!')">Скопировать</button>
