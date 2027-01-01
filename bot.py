@@ -2109,7 +2109,7 @@ async def on_edited(event: types.Message):
         else: sender = f"{html.escape(event.from_user.full_name or 'Пользователь')} (<code>{event.from_user.id}</code>)"
     else: sender = "Неизвестный пользователь"
     u = event.from_user
-    event_id = await miniapp.log_event(execute, owner_id, event.chat.id, u.id if u and u.id else 0,
+    event_id = await miniapp.log_event(execute, fetchrow, owner_id, event.chat.id, u.id if u and u.id else 0,
         f"@{u.username}" if u and u.username else f"ID {u.id if u else 0}",
         "edited", old_text, new_text)
     try: await bot.send_message(owner_chat_id, f"✏️ <b>Сообщение изменено</b>\n\n👤 {sender}\n\n<b>Было:</b>\n<blockquote>{safe_old[:1700]}</blockquote>\n<b>Стало:</b>\n<blockquote>{safe_new[:1700]}</blockquote>",
@@ -2139,7 +2139,7 @@ async def on_deleted(event: BusinessMessagesDeleted):
         sender = f"@{html.escape(row['username'])}" if row["username"] else f"ID: <code>{row['user_id']}</code>"
         header = f"🗑 <b>Сообщение удалено</b>\n👤 {sender}\n"
         safe_text = html.escape(row["text"]) if row["text"] else ""; media_type = row["media_type"]; media_file_id = row["media_file_id"]
-        event_id = await miniapp.log_event(execute, owner_id, event.chat.id, row["user_id"],
+        event_id = await miniapp.log_event(execute, fetchrow, owner_id, event.chat.id, row["user_id"],
             f"@{row['username']}" if row["username"] else f"ID {row['user_id']}",
             "deleted", row["text"], None, media_type, media_file_id)
         keyboard = archive_keyboard(event_id)
