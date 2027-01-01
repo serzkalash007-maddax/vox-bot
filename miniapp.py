@@ -82,28 +82,27 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
             "items": [],
             "stats": {"deleted": 0, "edited": 0, "media": 0, "days": {}, "top": []},
         }
-        if ok:
             rows = await fetchall(
-                """SELECT id, name, kind, text, new_text, media_type, ts FROM vox_log
-                   WHERE owner_id=$1 ORDER BY ts DESC LIMIT 300""", uid)
-            out["items"] = [dict(x) for x in rows]
-            st = out["stats"]
-            for x in await fetchall(
-                "SELECT kind, (media_type IS NOT NULL) AS m, COUNT(*) AS c FROM vox_log "
-                "WHERE owner_id=$1 GROUP BY 1,2", uid):
-                if x["kind"] == "deleted":
-                    st["deleted"] += x["c"]
-                    if x["m"]:
-                        st["media"] += x["c"]
-                else:
-                    st["edited"] += x["c"]
-            for x in await fetchall(
-                "SELECT (ts/86400) AS d, COUNT(*) AS c FROM vox_log WHERE owner_id=$1 AND ts>$2 GROUP BY 1",
-                uid, int(time.time()) - 8 * 86400):
-                st["days"][int(x["d"])] = x["c"]
-            st["top"] = [dict(x) for x in await fetchall(
-                "SELECT name, COUNT(*) AS c FROM vox_log WHERE owner_id=$1 AND kind='deleted' "
-                "GROUP BY name ORDER BY c DESC LIMIT 5", uid)]
+            """SELECT id, name, kind, text, new_text, media_type, ts FROM vox_log
+               WHERE owner_id=$1 ORDER BY ts DESC LIMIT 300""", uid)
+        out["items"] = [dict(x) for x in rows]
+        st = out["stats"]
+        for x in await fetchall(
+            "SELECT kind, (media_type IS NOT NULL) AS m, COUNT(*) AS c FROM vox_log "
+            "WHERE owner_id=$1 GROUP BY 1,2", uid):
+            if x["kind"] == "deleted":
+                st["deleted"] += x["c"]
+                if x["m"]:
+                    st["media"] += x["c"]
+            else:
+                st["edited"] += x["c"]
+        for x in await fetchall(
+            "SELECT (ts/86400) AS d, COUNT(*) AS c FROM vox_log WHERE owner_id=$1 AND ts>$2 GROUP BY 1",
+            uid, int(time.time()) - 8 * 86400):
+            st["days"][int(x["d"])] = x["c"]
+        st["top"] = [dict(x) for x in await fetchall(
+            "SELECT name, COUNT(*) AS c FROM vox_log WHERE owner_id=$1 AND kind='deleted' "
+            "GROUP BY name ORDER BY c DESC LIMIT 5", uid)]
         return web.json_response(out)
 
     async def media(r):
