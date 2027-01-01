@@ -82,7 +82,7 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
             "items": [],
             "stats": {"deleted": 0, "edited": 0, "media": 0, "days": {}, "top": []},
         }
-            rows = await fetchall(
+        rows = await fetchall(
             """SELECT id, name, kind, text, new_text, media_type, ts FROM vox_log
                WHERE owner_id=$1 ORDER BY ts DESC LIMIT 300""", uid)
         out["items"] = [dict(x) for x in rows]
