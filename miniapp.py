@@ -37,6 +37,7 @@ async def log_event(execute, owner_id, chat_id, user_id, name, kind, text,
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
             owner_id, chat_id, user_id, name, kind, text, new_text, media_type, file_id, int(time.time()),
         )
+        await execute("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3)", owner_id, "event_saved", int(time.time()))
     except Exception as e:
         print("[miniapp] log_event error:", e)
 
@@ -75,6 +76,7 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
         uid = u["id"]
         urow = await fetchrow("SELECT sub_days, stars_balance FROM users WHERE user_id=$1", uid)
         ok = await sub_ok(uid)
+        await fetchall("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3),($1,$4,$3)", uid, "app_opened", int(time.time()), "archive_opened")
         out = {
             "uid": uid, "name": u.get("first_name", ""), "bot": bot_username, "ok": ok,
             "days": urow["sub_days"] if urow else 0,
@@ -86,6 +88,8 @@ def register(app, bot, token, fetchrow, fetchall, sub_ok, bot_username):
             """SELECT id, name, kind, text, new_text, media_type, ts FROM vox_log
                WHERE owner_id=$1 ORDER BY ts DESC LIMIT 300""", uid)
         out["items"] = [dict(x) for x in rows]
+        if rows:
+            await fetchall("INSERT INTO product_events (user_id, event_name, ts) VALUES ($1,$2,$3)", uid, "archive_event_seen", int(time.time()))
         st = out["stats"]
         for x in await fetchall(
             "SELECT kind, (media_type IS NOT NULL) AS m, COUNT(*) AS c FROM vox_log "
